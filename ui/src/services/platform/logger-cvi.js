@@ -41,6 +41,23 @@ export function log(tag, msg) {
   if (_lines.length > MAX_LINES) _lines.splice(0, _lines.length - MAX_LINES)
 }
 
+
+/*
+ * 批量写日志(接口与 RK 版一致: 写完即可读)。
+ * CVI 版日志在内存里, 写入本身是同步的, 这里保持同签名以便 diagnostics 统一调用。
+ */
+export async function logLines(tag, lines) {
+  var arr = lines || []
+  var n = 0
+  for (var i = 0; i < arr.length; i++) {
+    var s = String(arr[i] == null ? '' : arr[i])
+    if (!s) continue
+    log(tag, s)
+    n++
+  }
+  return n
+}
+
 /* 供日志页读取 (与 panet 版一致: 返回原文, 新日志由调用方决定顺序) */
 export async function readLog() {
   return _lines.join('\n')

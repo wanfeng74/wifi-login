@@ -221,14 +221,17 @@ export default {
         this.resultMsg = '请先阅读并勾选同意《用户条款》，才能提交';
         return
       }
-      if (!this.summary || this.summary.length < 2) {
+      /* 清洗后再判长度: 输入法可能塞入空白/全角空格, 2 个空白字符服务端会判空 */
+      var cleanSummary = String(this.summary || '').replace(/^[\s\u3000]+|[\s\u3000]+$/g, '')
+      var cleanDetail = String(this.detail || '').replace(/^[\s\u3000]+|[\s\u3000]+$/g, '')
+      if (cleanSummary.length < 2) {
         this.resultBox = 'result result-warn';
-        this.resultMsg = '请先点「问题描述」输入框，写一句问题描述';
+        this.resultMsg = '问题描述太短了，请至少写 2 个字说清现象（当前 ' + cleanSummary.length + ' 字）';
         return
       }
-      if (!this.detail || this.detail.length < 2) {
+      if (cleanDetail.length < 2) {
         this.resultBox = 'result result-warn';
-        this.resultMsg = '请把「详细情况」填写完整：什么时候开始、哪个网络、点了什么';
+        this.resultMsg = '详细情况太短了，请至少写 2 个字（当前 ' + cleanDetail.length + ' 字）';
         return
       }
       this.busy = true;
@@ -237,7 +240,8 @@ export default {
       this.stage = '自检中…';
       var self = this;
       try {
-        log('反馈', '开始提交 len=' + this.summary.length);
+        /* 记下清洗后的真实内容, 服务端报 missing_summary 时能立刻对上号 */
+        log('反馈', '开始提交 summary="' + cleanSummary + '" (' + cleanSummary.length + '字) detail=' + cleanDetail.length + '字');
         /* 提交前会先跑一遍完整功能检测, 结果自动写进 wifi.log 并随反馈上传 */
         var r = await submitWithContext({
           summary: this.summary,

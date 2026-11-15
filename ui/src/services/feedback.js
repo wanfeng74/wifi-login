@@ -10,7 +10,7 @@ import { readLog } from './logger.js'
 import { collectReport } from './probe.js'
 import { readState } from './store.js'
 import { bodyText as bytesToText } from './net-core.js'
-import { runDiagnostics, logReport } from './diagnostics.js'
+import { runDiagnostics, logReport, reportText } from './diagnostics.js'
 import { APP_VERSION } from './version.js'
 
 /*
@@ -18,8 +18,9 @@ import { APP_VERSION } from './version.js'
  *
  * 必须用 http: 本项目的自研网络库 panet 只实现 POSIX socket, 明确不支持 TLS
  * (native/panet/panet.cpp: "https not supported"), 传 https 会直接失败(HTTP 0)。
- * 该域名 http 直连可达(实测 200, 无 301 跳转), 所以这里固定 http。
- * 本地联调时用 setFeedbackBase('http://<电脑IP>:8790')。
+ * 当前指向线上云端反馈服务(Cloudflare Worker), 固定 http: 云端同时监听 80/443,
+ * http 直连可通(实测设备侧 code=200), 避免 panet 不支持 TLS 的问题。
+ * 换地址时用 setFeedbackBase('http://<host>')。
  */
 export var FEEDBACK_BASE = 'http://api.wifi.xiro.qzz.io'
 
@@ -31,7 +32,7 @@ export function setFeedbackBase(base) {
   return FEEDBACK_BASE
 }
 
-/* 官网反馈页: 设备完全没网时, 让用户用电脑/手机去这里手动反馈 */
+/* 反馈页: 设备完全没网时, 让用户用电脑/手机去这里手动反馈(线上官网) */
 export var FEEDBACK_SITE = 'https://wifi.xiro.qzz.io/feedback.html'
 
 /*
@@ -178,9 +179,29 @@ export async function buildPayload(input, deps) {
       if (rep.length > 60000) rep = rep.slice(0, 60000)
       logs.push({ name: 'probe.json', content: rep })
     } catch (e) {}
+    /*
+     * 自检结果另附一份纯文本。
+     * 日志文件是追加写的, 若因轮转/落盘时序导致 wifi.log 里缺行,
+     * 这份 selfcheck.txt 仍能保证维护者拿到完整自检快照。
+     */
+    try {
+      var txt = reportText(report).join(String.fromCharCode(10))
+      if (txt) logs.push({ name: 'selfcheck.txt', content: txt })
+    } catch (e) {}
+  }
+  /*
+   * summary 是服务端唯一强校验字段(空则 400 missing_summary)。
+   * 页面可能传进带首尾空白/全角空格的值, 这里先清洗再判空;
+   * 清洗后仍为空则用「详细情况」首行兜底, 避免"框里明明有字却报必填"。
+   */
+  var summaryText = String(i.summary == null ? '' : i.summary).replace(/^[\s\u3000]+|[\s\u3000]+$/g, '')
+  if (!summaryText) {
+    summaryText = String(i.description == null ? '' : i.description)
+      .split(/[\r\n]/)[0]
+      .replace(/^[\s\u3000]+|[\s\u3000]+$/g, '')
   }
   var payload = {
-    summary: String(i.summary || '').slice(0, 120),
+    summary: summaryText.slice(0, 120),
     description: lines.join(NL2).slice(0, 8000),
     steps: String(i.steps || '').slice(0, 4000),
     contact: String(i.contact || '').slice(0, 200),
@@ -321,10 +342,24 @@ export async function submitWithContext(input, deps) {
     report = null
   }
 
-  /* 2) 结果写日志(逐行, 便于检索) */
+  /* 2) 结果写日志(逐行, 便于检索)。必须 await: 不等就会在落盘前被读走, 整段丢失 */
   var logged = 0
   try {
-    logged = logReport(report, '自检')
+    logged = await logReport(report, '自检')
+  } catch (e) {
+    logged = 0
+  }
+
+  /* 2b) 回读校验: 确认自检行真的进了日志, 结果写进[反馈]便于事后追溯 */
+  try {
+    var back = await collectLog()
+    var hit = 0
+    var needle = ']' + '[自检]'
+    var pos = 0
+    while ((pos = back.indexOf(needle, pos)) >= 0) { hit++; pos += needle.length }
+    try {
+      log('反馈', '自检日志回读=' + (hit > 0 ? 'OK(' + hit + '行)' : '未命中(将改用附件通道)') + ' 写入请求=' + logged)
+    } catch (e) {}
   } catch (e) {}
 
   /* 3) 采集 + 提交: 把完整报告带进 probe.json */
@@ -334,6 +369,12 @@ export async function submitWithContext(input, deps) {
   merged.report = report
   var built = await buildPayload(input, merged)
   var payload = built.payload
+  /* 把实际要发的关键字段记下来: 服务端报 missing_summary 时能立刻对上号 */
+  try {
+    log('反馈', 'payload summary="' + String(payload.summary || '') + '" (' +
+      String(payload.summary || '').length + '字) desc=' +
+      String(payload.description || '').length + '字 附件=' + (payload.logs || []).length)
+  } catch (e) {}
   if (!payload.summary || payload.summary.length < 2) {
     return { ok: false, message: '请先写一句问题描述' }
   }

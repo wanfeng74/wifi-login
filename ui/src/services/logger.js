@@ -74,6 +74,34 @@ export function log(tag, msg) {
   } catch (e) {}
 }
 
+/*
+ * 批量写日志, 并【等待落盘完成】。
+ *
+ * log() 是发了不等的(appendFile().catch() 即返回), 适合普通打点;
+ * 但"写完就要立刻读回来"的场景不能用它 —— 反馈提交前先写自检结果、
+ * 紧接着 readLog() 取日志一起上传, 用 log() 写会遇到还没落盘就被读走,
+ * 结果整段自检行丢失(真机实测)。这里一次写完整批并 await, 保证可见性。
+ */
+export async function logLines(tag, lines) {
+  if (!_dirReady) initLog()
+  var p = logPath()
+  if (!p) return 0
+  var arr = lines || []
+  var buf = ''
+  var n = 0
+  for (var i = 0; i < arr.length; i++) {
+    var s = String(arr[i] == null ? '' : arr[i])
+    if (!s) continue
+    buf += '[' + timestamp() + '][' + tag + '] ' + s.replace(/[\r\n]+/g, ' ') + '\n'
+    n++
+  }
+  if (!n) return 0
+  try {
+    await client().appendFile(p, buf)
+  } catch (e) {}
+  return n
+}
+
 /* 供日志页读取全文 (CVI 版为内存缓冲, 接口一致) */
 export async function readLog() {
   var p = logPath()

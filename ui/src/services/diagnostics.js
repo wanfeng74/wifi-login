@@ -9,7 +9,7 @@
 import { collectReport, reportLines } from './probe.js'
 import { readState, writeState, loadAccount, migrateLegacy } from './store.js'
 import { request } from './net.js'
-import { log } from './logger.js'
+import { log, logLines } from './logger.js'
 
 /* 单项超时: 自检里最慢的是网络探测, 给它一个硬上限, 免得反馈提交被拖住 */
 function withTimeout(promise, ms, fallback) {
@@ -91,23 +91,42 @@ export async function runDiagnostics() {
  * 把报告逐行写进日志。
  * logger 会把换行压成空格, 所以这里自己按行切开发 —— 保证每条独立成行, 好读也好搜。
  */
-export function logReport(report, tag) {
-  var t = tag || '自检'
-  if (!report) {
-    try { log(t, '无报告(自检未产生结果)') } catch (e) {}
-    return 0
-  }
+export function reportText(report) {
+  if (!report) return []
   var lines = [];
   try { lines = reportLines(report) || [] } catch (e) { lines = [] }
-  var n = 0
+  var out = []
   for (var i = 0; i < lines.length; i++) {
     var line = String(lines[i] == null ? '' : lines[i])
     if (!line) continue
     /* 过长的行(例如固件模块清单)截断, 避免日志被单行撑爆 */
     if (line.length > 900) line = line.slice(0, 900) + '…'
-    try { log(t, line); n++ } catch (e) {}
+    out.push(line)
   }
-  try { log(t, '自检完成, 共 ' + n + ' 行') } catch (e) {}
+  return out
+}
+
+/*
+ * 把报告逐行写进日志, 并等待落盘。
+ *
+ * 必须 await: log() 是发了不等的, 而调用方写完立刻 readLog() 取日志一起上传,
+ * 不等就会丢行(真机实测自检结果整段没进日志)。
+ * logger 会把换行压成空格, 所以这里按行分批写 —— 每条独立成行, 好搜也好读。
+ */
+export async function logReport(report, tag) {
+  var t = tag || '自检'
+  if (!report) {
+    try { await logLines(t, ['无报告(自检未产生结果)']) } catch (e) {}
+    return 0
+  }
+  var lines = reportText(report)
+  if (!lines.length) {
+    try { await logLines(t, ['报告为空']) } catch (e) {}
+    return 0
+  }
+  var n = 0
+  try { n = await logLines(t, lines) } catch (e) { n = 0 }
+  try { await logLines(t, ['自检完成, 共 ' + n + ' 行']) } catch (e) {}
   return n
 }
 
