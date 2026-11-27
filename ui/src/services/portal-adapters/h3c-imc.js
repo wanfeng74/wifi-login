@@ -552,13 +552,52 @@ async function send(opts) {
   }
 }
 
+/* 从页面 HTML 提取 <input name=... value=...> 表单字段 (iMC 登录页把配置放在隐藏域里) */
+function parsePageFields(html) {
+  var out = {}
+  var re = /<input[^>]*>/gi
+  var m
+  while ((m = re.exec(String(html || '')))) {
+    var tag = m[0]
+    var nm = tag.match(/name\s*=\s*["']([^"']+)["']/i)
+    if (!nm) continue
+    var val = tag.match(/value\s*=\s*["']([^"']*)["']/i)
+    out[nm[1]] = val ? val[1] : ''
+  }
+  return out
+}
+
+/* 从页面/跳转里找真正的登录页路径 /portal/templatePage/<id>/login_custom.jsp?... */
+function templatePathOf(text) {
+  var t = String(text || '')
+  var m = t.match(/(https?:\/\/[^"'\s<>]*\/portal\/templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  if (m) return m[1]
+  m = t.match(/(\/portal\/templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  if (m) return m[1]
+  m = t.match(/(\/?templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  return m ? m[1] : ''
+}
+
+function absoluteUrl(serverBase, path) {
+  if (/^https?:\/\//i.test(path)) return path
+  return baseOf(serverBase) + (path.charAt(0) === '/' ? '' : '/') + path
+}
+
 /* 取门户页: 建立页面会话 (Cookie) 并解析运行时配置。
- * 两种参数形态都试: 原样 (浏览器行为) 优先, 空响应再回退 URL 编码版。 */
+ * 两种参数形态都试: 原样 (浏览器行为) 优先, 空响应再回退 URL 编码版。
+ * 拿到 /portal/ 的响应后再找真正的 templatePage/login_custom.jsp 登录页 (HAR 实测)。 */
 async function fetchPortalPage(serverBase, p, state) {
   var appRoot = appRootOf(serverBase)
   var q = portalQuery(p)
   var rawQ = joinRawQuery(q)
   var encQ = enc(q)
+  var origUrl = userUrlOf(p)
+  var pageHeaders = {
+    'User-Agent': UA_WEB,
+    Accept: ACCEPT_HTML,
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    Referer: origUrl || appRoot,
+  }
   var variants = []
   if (rawQ) variants.push({ mode: 'raw', url: appRoot + '?' + rawQ })
   if (encQ && encQ !== rawQ) variants.push({ mode: 'enc', url: appRoot + '?' + encQ })
@@ -567,19 +606,17 @@ async function fetchPortalPage(serverBase, p, state) {
   var chosen = null
   for (var i = 0; i < variants.length; i++) {
     var v = variants[i]
-    var res = await send({
-      url: v.url,
-      timeout: 8,
-      headers: { 'User-Agent': UA_WEB, Accept: ACCEPT_HTML },
-    })
+    var res = await send({ url: v.url, timeout: 8, headers: pageHeaders })
     if (!res.ok) {
       diag('取门户页失败 变体=' + v.mode + ' url=' + v.url + ' err=' + (res.error || '-'))
       continue
     }
     var text = res.text || ''
-    diag('取门户页 变体=' + v.mode + ' status=' + (res.statusCode || 0) + ' len=' + text.length)
+    /* 302 到模板页 (Location) 也算线索 */
+    var tpl = templatePathOf(text) || templatePathOf((res.headers && res.headers.location) || '')
+    diag('取门户页 变体=' + v.mode + ' status=' + (res.statusCode || 0) + ' len=' + text.length + ' tpl=' + (tpl ? '有' : '-'))
     if (!chosen) chosen = { mode: v.mode, url: v.url, res: res, page: text }
-    if (text.length >= 32) {
+    if (text.length >= 32 || tpl) {
       chosen = { mode: v.mode, url: v.url, res: res, page: text }
       break
     }
@@ -590,14 +627,35 @@ async function fetchPortalPage(serverBase, p, state) {
   var res2 = chosen.res
   var usedUrl = chosen.url
   var cookie = mergeCookie((state && state.cookie) || '', cookiesFrom(res2))
+
+  /* 找到真正的登录页: 页面里/跳转头里的 templatePage 路径, 取回完整 HTML */
+  var tplPath = templatePathOf(page) || templatePathOf((res2.headers && res2.headers.location) || '')
+  if (tplPath) {
+    var tplUrl = absoluteUrl(serverBase, tplPath)
+    var tres = await send({ url: tplUrl, timeout: 8, headers: pageHeaders })
+    if (tres.ok && (tres.text || '').length >= 32) {
+      page = tres.text
+      res2 = tres
+      usedUrl = tplUrl
+      cookie = mergeCookie(cookie, cookiesFrom(tres))
+      diag('取登录页成功 len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
+    } else {
+      diag('取登录页失败 url=' + tplUrl + ' status=' + ((tres && tres.statusCode) || 0) + ' len=' + ((tres && tres.text) || '').length)
+    }
+  }
+
+  var fields = parsePageFields(page)
   /* 外部拉起登录 (action=login) 时框架没有检测参数, 从页面里补 userip */
-  var pageIp = ''
-  var m = page.match(/userip\s*[:=]\s*["']?([0-9]{1,3}(?:\.[0-9]{1,3}){3})/i)
-  if (m) pageIp = m[1]
+  var pageIp = fieldOf(fields, 'userip') || ''
+  if (!pageIp) {
+    var m = page.match(/userip\s*[:=]\s*["']?([0-9]{1,3}(?:\.[0-9]{1,3}){3})/i)
+    if (m) pageIp = m[1]
+  }
   if (state) {
     state.cookie = cookie
     state.pageUrl = usedUrl
     state.referer = usedUrl
+    state.pageFields = fields
     state.conf = parsePageConf(page)
     if (pageIp) state.pageUserip = pageIp
   }
@@ -606,9 +664,14 @@ async function fetchPortalPage(serverBase, p, state) {
       ' 变体=' + chosen.mode +
       ' cookie=' + (cookie ? '有' : '无') +
       ' proxy=' + ((state && state.conf && state.conf.portalProxyIP) || '-') +
-      ' ip=' + (pageIp || '-')
+      ' ip=' + (pageIp || '-') +
+      ' customPageId=' + (fields.customPageId || '-')
   )
-  return { ok: true, page: page, res: res2, cookie: cookie }
+  return { ok: true, page: page, res: res2, cookie: cookie, fields: fields }
+}
+
+function fieldOf(fields, name) {
+  return fields && fields[name] != null ? String(fields[name]) : ''
 }
 
 /* 响应里是否出现"已在线"标识 (仅用于日志, 不据此隐藏登录表单) */
@@ -625,7 +688,10 @@ function headersFor(state, serverBase, username) {
   /* iMC 的 pws/心跳/下线都是表单 POST: 缺 Content-Type 时服务器会当成非法请求,
    * 返回 HTML 错误页 (表现为"认证响应解析失败") —— 网页端浏览器一定会带这个头。 */
   h['Content-Type'] = 'application/x-www-form-urlencoded'
-  h['Accept'] = ACCEPT_HTML
+  /* iMC 的 pws 接口是 jQuery AJAX: 缺 X-Requested-With 时服务器会返回 200 空 body */
+  h['X-Requested-With'] = 'XMLHttpRequest'
+  h['Accept'] = 'text/plain, */*; q=0.01'
+  h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
   h['User-Agent'] = UA_WEB
   var cookie = mergeCookie((state && state.cookie) || '', '')
   if (username) {
@@ -681,6 +747,34 @@ function loginParams(serverBase, o, state) {
     manualUrl: '',
     manualUrlEncryptKey: '',
   }
+  /* 用真实登录页的隐藏域覆盖默认配置 (HAR 实测: customPageId/pageType/portalProxyIP 等都在页面里) */
+  var f = (state && state.pageFields) || {}
+  var cap = (state && state.captcha) || {}
+  if (f.customPageId) params.customPageId = f.customPageId
+  if (f.pageType) params.pageType = f.pageType
+  else params.pageType = params.pageType || '0'
+  if (f.pwdMode) params.pwdMode = f.pwdMode
+  if (f.language) params.language = f.language
+  if (f.portalProxyIP) params.portalProxyIP = f.portalProxyIP
+  if (f.portalProxyPort) params.portalProxyPort = f.portalProxyPort
+  if (f.dcPwdNeedEncrypt) params.dcPwdNeedEncrypt = f.dcPwdNeedEncrypt
+  if (f.assignIpType) params.assignIpType = f.assignIpType
+  if (f.appRootUrl) params.appRootUrl = f.appRootUrl
+  if (f.userurl) params.userurl = f.userurl
+  if (f.basip) params.basip = f.basip
+  if (f.wlannasid) params.wlannasid = f.wlannasid
+  if (f.wlanssid) params.wlanssid = f.wlanssid
+  if (f.usermac && f.usermac !== 'null') params.usermac = f.usermac
+  /* 真实页面把 userip 也作为隐藏域提交 (浏览器行为), 优先用页面值 */
+  if (f.userip) params.userip = f.userip
+  params.entrance = f.entrance || 'null'
+  params.send_dynamic_pwd_type = f.send_dynamic_pwd_type || '0'
+  params.valcode_showonlypwderr = f.valcode_showonlypwderr || '0'
+  params.freeOTP_secret_hidden = f.freeOTP_secret_hidden || ''
+  params.serviceType = params.serviceType || ''
+  /* 验证码: gvi 返回的 vCode 就是答案, coded 是配套校验串 */
+  params.valCode = cap.valCode || ''
+  params.valCodeD = cap.valCodeD || ''
   return params
 }
 
@@ -755,6 +849,25 @@ async function tryAltPortalPages(serverBase, p, state) {
   return null
 }
 
+/* 取验证码: iMC 页面在登录前会 POST pws?t=gvi, 返回 base64 JSON,
+ * 其中 vCode 就是验证码答案, coded 是配套校验串; 登录表单需带 valCode/valCodeD。 */
+async function fetchGvi(serverBase, state) {
+  var url = appRootOf(serverBase) + 'pws?t=gvi&regCodeType=0'
+  var headers = headersFor(state, serverBase, '')
+  var res = await send({ url: url, method: 'POST', timeout: 8, headers: headers, body: '' })
+  if (!res.ok) {
+    diag('gvi 失败 status=' + (res.statusCode || 0) + ' err=' + (res.error || '-'))
+    return null
+  }
+  var json = decodePayload(res.text)
+  if (!json) {
+    diag('gvi 解码失败 len=' + String(res.text || '').length + ' text=' + String(res.text || '').slice(0, 120))
+    return null
+  }
+  diag('gvi codeT=' + (json.codeT || '-') + ' vCode=' + (json.vCode || '-') + ' coded=' + (json.coded ? '有' : '无'))
+  return { valCode: json.vCode || '', valCodeD: json.coded || '' }
+}
+
 /*
  * 账号密码登录。
  * 流程: 刷新门户页 (等价网页端刷新, 拿会话/Cookie/配置) -> POST pws?t=li -> 解析返回。
@@ -770,17 +883,22 @@ async function login(serverBase, o) {
   var pre = await fetchPortalPage(serverBase, p, state)
   if (!pre.ok) return { ok: false, code: -1, msg: pre.msg || '无法连接认证服务器' }
 
+  /* 页面加载时会取验证码; 这里同样取一次, 把答案/校验串带进登录表单 */
+  var cap = await fetchGvi(serverBase, state)
+  if (cap && state) state.captcha = cap
+
   var post = async function (rawMode) {
     var params = loginParams(serverBase, o, state)
     var query = rawMode ? joinRawQuery(params) : enc(params)
     var appRoot = appRootOf(serverBase)
-    var url = appRoot + 'pws?t=li' + (query ? '&' + query : '')
+    var url = appRoot + 'pws?t=li&ifEmailAuth=false' + (query ? '&' + query : '')
     var headers = headersFor(state, serverBase, (o && o.username) || '')
     diag(
       '登录 POST pws?t=li' + (rawMode ? '(raw)' : '') +
         ' user=' + (params.userName || '-') +
         ' ip=' + (params.userip || '-') +
         ' proxy=' + (params.portalProxyIP || '-') + ':' + (params.portalProxyPort || '-') +
+        ' valCode=' + (params.valCode || '-') +
         ' body=' + query.length + 'B header=' + Object.keys(headers).join('/')
     )
     var res = await send({
@@ -808,15 +926,6 @@ async function login(serverBase, o) {
 
   var out = await post(false)
   var json = out.json
-  /* 200 且响应体为空: iMC 可能不接受 URL 编码后的 userurl, 用原样参数再试一次 */
-  if (!out.netFail && !json && out.res && out.res.ok && !String(out.res.text || '').length) {
-    diag('登录返回空 body, 改用原样参数重试')
-    var rawOut = await post(true)
-    if (rawOut.json || (rawOut.res && String(rawOut.res.text || '').length)) {
-      out = rawOut
-      json = out.json
-    }
-  }
 
   /* 无响应/解析失败/会话失效: 刷新页面会话后重试一次 */
   var retriable =

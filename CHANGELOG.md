@@ -4,6 +4,24 @@
 
 ---
 
+## [1.4.0] - 2026-11-27
+
+### 修复
+
+- **H3C iMC 真机协议对齐（按浏览器 HAR 实测）**：真正的登录页是
+  `/portal/templatePage/<id>/login_custom.jsp?userip=…&userurl=…`，不是 `/portal/`
+  （后者对本环境返回 200 空 body）。适配器现在：
+  1. 从 `/portal/` 响应体 / 302 Location 中提取 templatePage 路径并取回真实登录页；
+  2. 解析页面隐藏域（`customPageId`、`portalProxyIP/Port`、`pageType`、`pwdMode`、
+     `appRootUrl`、`valcode_showonlypwderr` 等）作为登录表单配置；
+  3. 登录前先 `POST /portal/pws?t=gvi&regCodeType=0` 取验证码，响应里 `vCode` 即答案、
+     `coded` 作校验串，登录时提交 `valCode`/`valCodeD`；
+  4. `pws` 请求补齐 `X-Requested-With: XMLHttpRequest`、`Accept: text/plain, */*; q=0.01`、
+     `Accept-Language`、`Referer`（真实登录页）等 AJAX 头。
+- **RK 网络层增加 `$falcon.jsapi.http` 回退**：panet 返回空 body（chunked/keep-alive/无 CL）
+  或调用失败时，自动用固件 curl 通道重试一次，并在日志标注
+  `panet 空响应/失败, 已回退 falcon.jsapi.http (curl)`。
+
 ## [1.3.9] - 2026-11-15
 
 ### 修复
