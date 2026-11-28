@@ -7,7 +7,8 @@
     "toolchain_dir": "aarch64--glibc--stable-2018.11-1",
     "toolchain_gxx": "bin/aarch64-buildroot-linux-gnu-g++",
     "abi_glibc": "2.29",
-    "abi_glibcxx": "3.4.25"
+    "abi_glibcxx": "3.4.25",
+    "asset": "X-series"
   },
   "a6p": {
     "name": "A6 armv7",
@@ -17,11 +18,13 @@
     "toolchain_dir": "armv7-eabihf--uclibc--stable-2020.08-1",
     "toolchain_gxx": "bin/arm-buildroot-linux-uclibcgnueabihf-g++",
     "abi_glibc": "none",
-    "abi_glibcxx": "3.4.28"
+    "abi_glibcxx": "3.4.28",
+    "asset": "A-series"
   },
   "cvi": {
     "name": "CVI JSAPI",
     "native": false,
-    "artifact": "cvi"
+    "artifact": "cvi",
+    "asset": "S-X5-series"
   }
 }

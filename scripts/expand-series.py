@@ -39,7 +39,9 @@ for platform, names in groups.items():
     if not src.exists():
         missing.append(platform + ": 缺少 " + src.name)
         continue
-    label = "-".join(names)
+    # 资产名必须是 ASCII：GitHub 上传会把非 ASCII 文件名截断成 "."，
+    # 因此显式使用 cfg.json 里每个平台的 asset 字段。
+    label = cfg[platform]["asset"]
     dst = dst_dir / (safe(label) + ".amr")
     dst.write_bytes(src.read_bytes())
     made.append({"asset": dst.name, "series": names, "platform": platform})
