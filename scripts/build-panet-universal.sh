@@ -41,16 +41,18 @@ for tool in "$CXX" "$READELF" "$NM" "$STRINGS"; do
     exit 1
   }
 done
-# 三元组随工具链而变（aarch64-linux-gnu / aarch64-buildroot-linux-gnu），
-# 只要求目标为 aarch64 且系统为 linux，避免绑死某一家的命名。
+# 三元组随工具链而变（aarch64-linux-gnu / aarch64-buildroot-linux-gnu /
+# armv7-buildroot-linux-uclibcgnueabihf），只按架构与系统判定，避免绑死某一家命名。
 CXX_TRIPLET="$("$CXX" -dumpmachine)"
 case "$CXX_TRIPLET" in
-  aarch64-*linux*) ;;
+  aarch64-*linux*) EXPECT_ARCH="AArch64"; EXPECT_CLASS="ELF64" ;;
+  arm*-*linux*)    EXPECT_ARCH="ARM";     EXPECT_CLASS="ELF32" ;;
   *)
-    echo "error: $CXX targets '$CXX_TRIPLET', expected an aarch64 linux compiler" >&2
+    echo "error: $CXX targets '$CXX_TRIPLET', expected an aarch64/arm linux compiler" >&2
     exit 1
     ;;
 esac
+echo "==> toolchain: $CXX ($CXX_TRIPLET)"
 
 [[ -f native/panet/panet.cpp ]] || {
   echo "error: native/panet/panet.cpp is missing" >&2
@@ -84,8 +86,8 @@ echo "==> Compiling libjsapi_panet.so from native/panet and native/sdk"
   -o "$TMP_OUTPUT"
 
 echo "==> Verifying architecture, exports and JSAPI signatures"
-"$READELF" -h "$TMP_OUTPUT" | grep -Eq 'Class:[[:space:]]+ELF64'
-"$READELF" -h "$TMP_OUTPUT" | grep -Eq 'Machine:.*AArch64'
+"$READELF" -h "$TMP_OUTPUT" | grep -Eq "Class:[[:space:]]+$EXPECT_CLASS"
+"$READELF" -h "$TMP_OUTPUT" | grep -Eq "Machine:.*$EXPECT_ARCH"
 "$NM" -D --defined-only "$TMP_OUTPUT" | grep -Eq '[[:space:]]custom_init_jsapis$'
 "$STRINGS" "$TMP_OUTPUT" | grep -Fqx \
   "usage: request(url, method='GET', timeoutSec=8, body='', headerText='')"
@@ -119,7 +121,12 @@ check_abi_ceiling() {
 }
 
 # These ceilings also explicitly reject GLIBC_2.28+ and GLIBCXX_3.4.26+.
-check_abi_ceiling GLIBC "${ABI_GLIBC:-2.29}"
+# uClibc 目标没有 GLIBC 符号版本：ABI_GLIBC=none 时跳过该项，只校验 GLIBCXX。
+if [[ "${ABI_GLIBC:-2.29}" == "none" ]]; then
+  echo "    GLIBC check skipped (uClibc target)"
+else
+  check_abi_ceiling GLIBC "${ABI_GLIBC:-2.29}"
+fi
 check_abi_ceiling GLIBCXX "${ABI_GLIBCXX:-3.4.25}"
 
 "$READELF" -d "$TMP_OUTPUT" | grep '(NEEDED)'

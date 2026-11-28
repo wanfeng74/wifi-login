@@ -63,7 +63,7 @@
 - **前后台切换不冲突**：每次重检 `abort` 上一次在途探测；系统输入法面板引起的
   onHide/onShow 被识别抑制；定时器随页面统一释放。
 
-> 只发两个包：`-rk`（X 系列）与 `-cvi`（S / X5 / A 系列），覆盖机型与能力对比见下文「设备兼容性与平台」。
+> 按机型出三个包：`-rk`（X 系列 aarch64）、`-a6p`（A6 Pro 32 位 ARM / uClibc）、`-cvi`（纯固件 JSAPI）。矩阵与工具链地址在 `.github/devices/cfg.json`，能力对比见下文「设备兼容性与平台」。
 
 ## 🚀 安装
 
@@ -171,7 +171,8 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 | 平台 | 覆盖机型 | 状态 | 产物 |
 | --- | --- | --- | --- |
 | **RK aarch64** | X6PRO；X3S / P5 为 ABI 对齐 | X6PRO ✅ 已实测；X3S / P5 待真机复测 | `<appid>.<版本>-rk.amr` |
-| **固件原生 JSAPI** | CVI S / X5 / A 系列；A6 Pro 按固件接口选择此包 | CVI ✅ 已实测；A6 Pro 待真机复测 | `<appid>.<版本>-cvi.amr` |
+| **ARMv7 / uClibc** | A6 Pro（Pear_RV1106，560×170） | 已可复现构建，待真机复测 | `<appid>.<版本>-a6p.amr` |
+| **固件原生 JSAPI** | CVI S / X5 系列 | CVI ✅ 已实测 | `<appid>.<版本>-cvi.amr` |
 
 | 能力 | RK 版 | CVI 版 |
 | --- | --- | --- |
@@ -181,7 +182,7 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 | 状态写盘 | `$dataDir/status.json` | 无文件模块，跳过 |
 | WiFi 名称（按网隔离） | 原生 `panet.wifiSsid()` | `$falcon.env.custom.wifiSsid`（实测可读） |
 
-> A6 Pro 的固件为 32 位 ARM / uClibc，不能安装携带 aarch64 `panet` 的 RK 包；其固件镜像包含与 CVI 相同的 `http` / `storage` / `resCode` 接口，应选择不含 `.so` 的 CVI 包。该结论来自静态镜像分析，不等同于 A6 Pro 真机验收。
+> A6 Pro 是 32 位 ARM / uClibc，不能安装携带 aarch64 `panet` 的 RK 包：CI 用 Bootlin `armv7-eabihf` uClibc 工具链从同一份 `native/panet` 源码单独编译 `-a6p` 包。产物已通过 ELF32 / ARM / GLIBCXX≤3.4.28 与导出符号检查，但尚未在 A6 Pro 真机验证。
 
 **界面自适应**：布局视口固定为 960 设计宽度，由运行时按屏幕等比缩放；尺寸工具仍读取固件与容器实测尺寸，容器用百分比与弹性布局并允许换行 ——
 横条屏（如 960×266）与竖屏全面屏（如 4.4 英寸 1210×568）都不会显示不全。

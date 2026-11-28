@@ -1,17 +1,26 @@
 {
   "rk": {
-    "name": "RK3562 (aarch64, X 系列)",
+    "name": "RK aarch64",
     "native": true,
     "artifact": "rk",
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/aarch64--glibc--stable-2018.11-1.tar.bz2",
     "toolchain_dir": "aarch64--glibc--stable-2018.11-1",
-    "toolchain_note": "Buildroot stable 2018.11-1 (GCC 8, glibc 2.28) · 三元组 aarch64-buildroot-linux-gnu",
     "toolchain_gxx": "bin/aarch64-buildroot-linux-gnu-g++",
     "abi_glibc": "2.29",
     "abi_glibcxx": "3.4.25"
   },
+  "a6p": {
+    "name": "A6 Pro armv7",
+    "native": true,
+    "artifact": "a6p",
+    "toolchain_url": "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--uclibc--stable-2020.08-1.tar.bz2",
+    "toolchain_dir": "armv7-eabihf--uclibc--stable-2020.08-1",
+    "toolchain_gxx": "bin/arm-buildroot-linux-uclibcgnueabihf-g++",
+    "abi_glibc": "none",
+    "abi_glibcxx": "3.4.28"
+  },
   "cvi": {
-    "name": "固件原生 JSAPI (CVI S/X 系列、A6 Pro)",
+    "name": "CVI JSAPI",
     "native": false,
     "artifact": "cvi"
   }

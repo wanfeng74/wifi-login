@@ -9,7 +9,7 @@ on:
       device:
         description: '构建目标（cfg.json 的键，或 all）'
         type: choice
-        options: [all, rk, cvi]
+        options: [all, rk, a6p, cvi]
         default: all
       release:
         description: '构建后创建 Release 并上传 AMR'
@@ -33,10 +33,12 @@ jobs:
         run: |
           set -euo pipefail
           WANT="${TARGET:-all}"
+          # 只把短名与开关放进矩阵：工具链地址等长字段按 key 在构建时再读，避免作业名过长
+          SELECT='to_entries | map({key: .key, name: .value.name, artifact: .value.artifact, native: .value.native})'
           if [ "$WANT" = "all" ]; then
-            MATRIX=$(jq -c 'to_entries | map(.value + {key: .key})' .github/devices/cfg.json)
+            MATRIX=$(jq -c "$SELECT" .github/devices/cfg.json)
           else
-            MATRIX=$(jq -c --arg k "$WANT" 'to_entries | map(select(.key == $k) | .value + {key: .key})' .github/devices/cfg.json)
+            MATRIX=$(jq -c --arg k "$WANT" "$SELECT | map(select(.key == $k))" .github/devices/cfg.json)
           fi
           [ "$MATRIX" != "[]" ] || { echo "unknown device: $WANT"; exit 1; }
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
@@ -44,6 +46,7 @@ jobs:
 
   # 每个机型一个独立 job：工具链按 URL 下载，失败可单独重跑
   build:
+    name: ${{ matrix.name }}
     needs: setup
     runs-on: ubuntu-22.04
     strategy:
@@ -66,32 +69,34 @@ jobs:
       - name: Install dependencies
         run: pnpm install -C ./ui
 
-      # RK 原生库必须现场从 native/panet + native/sdk 源码编译，仓库不提交 .so。
+      # 原生库必须现场从 native/panet + native/sdk 源码编译，仓库不提交 .so。
       # 工具链由 cfg.json 的 URL 下载并解包，仅当前 job 可见。
-      - name: Build native library from source (aarch64)
+      - name: Build native library from source
         if: matrix.native
         env:
-          TOOLCHAIN_URL: ${{ matrix.toolchain_url }}
-          TOOLCHAIN_DIR: ${{ matrix.toolchain_dir }}
-          TOOLCHAIN_GXX: ${{ matrix.toolchain_gxx }}
-          ABI_GLIBC: ${{ matrix.abi_glibc }}
-          ABI_GLIBCXX: ${{ matrix.abi_glibcxx }}
+          KEY: ${{ matrix.key }}
         run: |
           set -euo pipefail
+          cfg() { jq -r --arg k "$KEY" ".[\$k].$1" .github/devices/cfg.json; }
+          TOOLCHAIN_URL=$(cfg toolchain_url)
+          TOOLCHAIN_DIR=$(cfg toolchain_dir)
+          TOOLCHAIN_GXX=$(cfg toolchain_gxx)
+          export ABI_GLIBC=$(cfg abi_glibc)
+          export ABI_GLIBCXX=$(cfg abi_glibcxx)
+          echo "工具链: $TOOLCHAIN_URL"
           mkdir -p /tmp/toolchain ui/libs
           curl -fsSL "$TOOLCHAIN_URL" -o /tmp/toolchain.tar.bz2
           tar -xf /tmp/toolchain.tar.bz2 -C /tmp/toolchain
           CXX="/tmp/toolchain/$TOOLCHAIN_DIR/$TOOLCHAIN_GXX"
           if [ ! -x "$CXX" ]; then
             echo "toolchain compiler not found: $CXX"
-            find /tmp/toolchain -maxdepth 3 -name '*g++*' | head -20
+            find /tmp/toolchain -maxdepth 3 -name '*-g++*' | head -20
             exit 1
           fi
-          CXX="$CXX" ABI_GLIBC="$ABI_GLIBC" ABI_GLIBCXX="$ABI_GLIBCXX" \
-            bash scripts/build-panet-universal.sh ui/libs/libjsapi_panet.so
+          CXX="$CXX" bash scripts/build-panet-universal.sh ui/libs/libjsapi_panet.so
           file ui/libs/libjsapi_panet.so
 
-      # 无原生库的机型：用固件原生 JSAPI 实现覆盖平台服务，并去掉 libs/*.so
+      # 纯固件 JSAPI 机型：用平台实现覆盖服务并去掉 libs/*.so
       - name: Apply firmware-native platform layer
         if: ${{ !matrix.native }}
         run: |
@@ -114,7 +119,7 @@ jobs:
           cp -f "ui/${APPID}.${VN}.amr" "out/${APPID}.${VN}-${{ matrix.artifact }}.amr"
           sha256sum out/*.amr
 
-      - name: Upload ${{ matrix.key }} AMR (${{ github.run_number }})
+      - name: Upload AMR
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}-amr-files-${{ github.run_number }}
