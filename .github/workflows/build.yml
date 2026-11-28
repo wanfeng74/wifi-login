@@ -212,4 +212,6 @@ jobs:
               --notes-file release-notes.md \
               --latest
           fi
+          # 无论创建还是更新，最后都显式置为已发布，避免停在 Draft
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY"
