@@ -170,9 +170,9 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 
 | 平台 | 覆盖机型 | 状态 | 产物 |
 | --- | --- | --- | --- |
-| **RK aarch64** | X6PRO；X3S / P5 为 ABI 对齐 | X6PRO ✅ 已实测；X3S / P5 待真机复测 | `<appid>.<版本>-rk.amr` |
-| **ARMv7 / uClibc** | A6 Pro（Pear_RV1106，560×170） | 已可复现构建，待真机复测 | `<appid>.<版本>-a6p.amr` |
-| **固件原生 JSAPI** | CVI S / X5 系列 | CVI ✅ 已实测 | `<appid>.<版本>-cvi.amr` |
+| **RK aarch64** | X 系列（X6PRO 已实测；X3S / P5 为 ABI 对齐） | X6PRO ✅ 已实测；X3S / P5 待真机复测 | `X-series.amr` |
+| **ARMv7 / uClibc** | A 系列（A6 Pro 为 Pear_RV1106 / 560×170） | 已可复现构建，待真机复测 | `A-series.amr` |
+| **固件原生 JSAPI** | S 系列 + X5 系列 | CVI ✅ 已实测 | `S-X5-series.amr` |
 
 | 能力 | RK 版 | CVI 版 |
 | --- | --- | --- |
@@ -182,7 +182,7 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 | 状态写盘 | `$dataDir/status.json` | 无文件模块，跳过 |
 | WiFi 名称（按网隔离） | 原生 `panet.wifiSsid()` | `$falcon.env.custom.wifiSsid`（实测可读） |
 
-> A6 Pro 是 32 位 ARM / uClibc，不能安装携带 aarch64 `panet` 的 RK 包：CI 用 Bootlin `armv7-eabihf` uClibc 工具链从同一份 `native/panet` 源码单独编译 `-a6p` 包。产物已通过 ELF32 / ARM / GLIBCXX≤3.4.28 与导出符号检查，但尚未在 A6 Pro 真机验证。
+> A6 Pro 是 32 位 ARM / uClibc，不能安装携带 aarch64 `panet` 的 X 系列包：CI 用 Bootlin `armv7-eabihf` uClibc 工具链从同一份 `native/panet` 源码编译，产物并入 `A-series.amr`。该包已通过 ELF32 / ARM / GLIBCXX≤3.4.28 与导出符号检查，但尚未在 A6 Pro 真机验证。平台中间产物（`-rk` / `-a6p` / `-cvi`）只在 CI 内部使用，不对外发布。
 
 **界面自适应**：布局视口固定为 960 设计宽度，由运行时按屏幕等比缩放；尺寸工具仍读取固件与容器实测尺寸，容器用百分比与弹性布局并允许换行 ——
 横条屏（如 960×266）与竖屏全面屏（如 4.4 英寸 1210×568）都不会显示不全。
@@ -212,7 +212,7 @@ CVI 版真机实测结论（固件 1.6.3 / api=1，详见 [docs/cvi-jsapi-http.m
 
 - **构建走 CI**：推送 `main` 或打 `v*` 标签触发
   [build.yml](.github/workflows/build.yml) —— 在 Ubuntu 18.04 容器中从 `native/panet/panet.cpp` 与 SDK 源码编译 universal `libjsapi_panet.so`，再执行
-  `pnpm -C ui package`，产出 `-rk` / `-cvi` 两个平台的 AMR；仓库不提交预编译 `.so`。
+  `pnpm -C ui package`，按平台各自打包；Release 阶段再合并为 `X-series` / `S-X5-series` / `A-series` 三个资产。仓库不提交预编译 `.so`。
   CI 强制验收 `GLIBC ≤ 2.29`、`GLIBCXX ≤ 3.4.25`，覆盖 X3S / P5（2.29 / 3.4.28）与 X6PRO（2.36 / 3.4.29）的 ABI 上限；工具链由 `.github/devices/cfg.json` 的 `toolchain_url` 下载，不进版本库。P5 的启动黑屏仍需真机复测。
 - **反馈构建开关**：默认 `WIFI_LOGIN_FEEDBACK=0`，同时移除 `app.json` 页面注册与主页入口；设为 `1` 可恢复两者，反馈页源码始终保留。
 - **本地构建注意 Node 版本**：`aiot-vue-cli` 依赖的旧版 webpack 插件在 Node ≥ 22 上会报
