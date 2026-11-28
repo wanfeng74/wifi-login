@@ -619,6 +619,23 @@ public:
             info.postError("unknown panet error");
         }
     }
+    // removeFile(path) -> Promise<true> (删除文件; 不存在也算成功, 幂等)
+    void removeFile(JQAsyncInfo &info)
+    {
+        try {
+            if (info.Length() < 1 || !info[0].is_string())
+                throw std::runtime_error("usage: removeFile(path)");
+            std::string path = info[0].string_value();
+            if (::unlink(path.c_str()) != 0 && errno != ENOENT)
+                throw std::runtime_error("unlink failed: " + path + " errno=" + std::to_string(errno));
+            info.post(true);
+        } catch (const std::exception &e) {
+            info.postError(e.what());
+        } catch (...) {
+            info.postError("unknown panet error");
+        }
+    }
+
     /* ---------- 真实系统信息 ----------
      * $falcon.env 里的 platform / version / deviceModel / apiVersion 是【小程序框架】的
      * 版本信息(Linux / 1.4.0 / HaaS UI / 1), 不是设备真实系统。页面要显示真实值只能由
@@ -804,6 +821,7 @@ static JSValue createPanet(JQModuleEnv *env)
     tpl->SetProtoMethodPromise("appendFile", &Panet::appendFile);
     tpl->SetProtoMethodPromise("mkdirs", &Panet::mkdirs);
     tpl->SetProtoMethodPromise("readFile", &Panet::readFile);
+    tpl->SetProtoMethodPromise("removeFile", &Panet::removeFile);
     tpl->SetProtoMethodPromise("wifiSsid", &Panet::wifiSsid);
     return tpl->CallConstructor();
 }

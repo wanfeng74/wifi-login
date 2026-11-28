@@ -2,6 +2,7 @@ import { BasePage } from './base-page.js'
 import { log, initLog } from './services/logger.js'
 import { checkCompat } from './services/compat.js'
 import { systemInfo } from './services/net.js'
+import { invalidateSize } from './services/viewport.js'
 
 /* 设计基准宽度: 仅当固件没给逻辑宽度时兜底 (有道词典笔 melon_pro 960x266) */
 const DESIGN_WIDTH = 960
@@ -11,8 +12,10 @@ const DESIGN_WIDTH = 960
  */
 function logicalWidth() {
   try {
-    var c = $falcon && $falcon.env && $falcon.env.custom
-    var w = c ? parseInt(c.currentScreenWidth, 10) : 0
+    var env = $falcon && $falcon.env ? $falcon.env : null
+    var c = env && env.custom ? env.custom : {}
+    var w = parseInt(c.currentScreenWidth, 10)
+    if (!(w > 0)) w = parseInt(env && env.currentScreenWidth, 10)
     if (w > 0) return w
   } catch (e) {}
   return DESIGN_WIDTH
@@ -28,10 +31,16 @@ class App extends FalconAppBase {
   }
 
   onLaunch(options) {
-    super.onLaunch(options)
+    if (typeof super.onLaunch === 'function') super.onLaunch(options)
     var vw = logicalWidth()
-    this.setViewPort(vw)
-    $falcon.useDefaultBasePageClass(BasePage)
+    this._viewportWidth = DESIGN_WIDTH
+    /* 布局视口固定为设计宽度(960), 由运行时按屏幕宽度等比缩放:
+     * 页面样式全部按 960x266 设计, 视口若取机型逻辑宽度(如 A6 Pro 560x170),
+     * 960 宽的内容会溢出屏幕, 右侧按钮与输入框点不到。 */
+    if (typeof this.setViewPort === 'function') this.setViewPort(DESIGN_WIDTH)
+    if ($falcon && typeof $falcon.useDefaultBasePageClass === 'function') {
+      $falcon.useDefaultBasePageClass(BasePage)
+    }
     initLog()
     log('应用', 'onLaunch appid=' + (globalThis.$appid || ''))
     /* 平台能力探测: 各机型固件暴露的接口不同, 结果直接落日志便于按机型适配 */
@@ -58,25 +67,31 @@ class App extends FalconAppBase {
         + ' storage=' + (j && typeof j.storage)
         + ' http=' + (j && typeof j.http)
         + ' wifi=' + (j && typeof j.wifi)
-        + ' env=' + (f && f.env ? JSON.stringify(f.env) : '-'))
+        /* 不再整串 JSON.stringify(f.env) (实测单行 2637B, 每次 onLaunch 都追加, 缓存被撑大);
+         * 只留定位用的少量标量, 完整 env 在 diag 页可看 */
+        + ' ssid=' + ((f && f.env && f.env.custom && f.env.custom.wifiSsid) || '-')
+        + ' first=' + ((f && f.env && f.env.custom && f.env.custom.isFirstEnterDictPage) || '-'))
     } catch (e) {
       log('环境', '探测异常: ' + (e && e.message ? e.message : e))
     }
-    try {
-      console.log('[wifi-login] env=' + JSON.stringify($falcon.env))
-    } catch (e) {}
   }
 
   onShow() {
-    super.onShow()
+    if (typeof super.onShow === 'function') super.onShow()
+    /* 旋转、分屏或窗口变化后重新取逻辑宽；尺寸工具同时清缓存。 */
+    invalidateSize()
+    if (this._viewportWidth !== DESIGN_WIDTH) {
+      this._viewportWidth = DESIGN_WIDTH
+      this.setViewPort(DESIGN_WIDTH)
+    }
   }
 
   onHide() {
-    super.onHide()
+    if (typeof super.onHide === 'function') super.onHide()
   }
 
   onDestroy() {
-    super.onDestroy()
+    if (typeof super.onDestroy === 'function') super.onDestroy()
   }
 }
 

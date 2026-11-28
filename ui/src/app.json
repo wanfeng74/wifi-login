@@ -5,8 +5,7 @@
     "diag": "pages/diag/diag.vue",
     "migrated": "pages/migrated/migrated.vue",
     "about": "pages/about/about.vue",
-    "cleanUp": "pages/cleanUpPage/cleanUp.vue",
-    "feedback": "pages/feedback/feedback.vue"
+    "cleanUp": "pages/cleanUpPage/cleanUp.vue"
   },
   "options": {
     "style": {}

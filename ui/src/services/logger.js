@@ -102,6 +102,29 @@ export async function logLines(tag, lines) {
   return n
 }
 
+/*
+ * 彻底删除日志文件 (含旧版残留的 wifi.log.legacy)。
+ *
+ * 旧版 clearLog() 只是把 wifi.log 写成空串: 文件还在、占位还在,
+ * 而 wifi.log.legacy / status.json 在 JS 层根本删不掉(panet 之前没有删除接口),
+ * 用户只能 adb 手删。panet 现已提供 removeFile(), 这里走真删除。
+ * 点击后日志页读到空 —— 下一次 log() 会重新建文件, 属预期。
+ */
+export async function removeLogFiles() {
+  var d = dataDir()
+  if (!d) return false
+  var names = ['/wifi.log', '/wifi.log.legacy']
+  var ok = true
+  for (var i = 0; i < names.length; i++) {
+    try {
+      await client().removeFile(d + names[i])
+    } catch (e) {
+      ok = false
+    }
+  }
+  return ok
+}
+
 /* 供日志页读取全文 (CVI 版为内存缓冲, 接口一致) */
 export async function readLog() {
   var p = logPath()

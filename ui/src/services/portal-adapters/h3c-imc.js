@@ -867,9 +867,29 @@ function match(ctx) {
   return Math.min(score, 100)
 }
 
+/*
+ * 特征探测: 与 panabit.probe 同契约。H3C 的门户页特征:
+ *   页面含 portalLink / online_heartBeat / pws / index_default.jsp / userip 赋值 -> score 90
+ *   能取到页面(>=32B 且 2xx) 但特征不明显                                       -> score 40
+ *   连不上/内容过短                                                             -> 0
+ */
+async function probe(serverBase, p) {
+  if (!serverBase) return { ok: false, score: 0, info: '' }
+  var state = {}
+  var r = await fetchPortalPage(serverBase, (p || {}), state)
+  if (!r.ok) return { ok: false, score: 0, info: String(r.msg || 'fetch fail') }
+  var page = String(r.page || '')
+  if (page.length < 32) return { ok: false, score: 0, info: 'page len=' + page.length }
+  if (/portalLink|online_heartBeat|pws\?t=|index_default\.jsp|userip\s*[:=]/i.test(page)) {
+    return { ok: true, score: 90, info: 'page 特征命中 len=' + page.length }
+  }
+  return { ok: true, score: 40, info: 'page 可取但无强特征 len=' + page.length }
+}
+
 export const h3cImc = {
   id: 'h3c-imc',
   name: 'H3C iMC 认证',
+  probe: probe,
   keepAlive: true, // 登录成功后仍需 queryStat 心跳维持会话
   match: match,
   loadConf: loadConf,

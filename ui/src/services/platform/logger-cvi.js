@@ -58,6 +58,12 @@ export async function logLines(tag, lines) {
   return n
 }
 
+/* 彻底删除日志 (接口与 RK 版一致)。CVI 版日志只在内存, 清缓冲即"删除"。 */
+export async function removeLogFiles() {
+  _lines = []
+  return true
+}
+
 /* 供日志页读取 (与 panet 版一致: 返回原文, 新日志由调用方决定顺序) */
 export async function readLog() {
   return _lines.join('\n')

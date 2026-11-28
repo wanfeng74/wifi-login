@@ -83,6 +83,11 @@ export async function saveAccount(acc, ssid) {
   return api.saveAccount(acc, ssid)
 }
 
+/* 已保存网络的账号摘要(不含密码), 供手动服务器场景挑选复用 */
+export async function listAccountSummaries(currentSsid) {
+  return api.listAccountSummaries(currentSsid)
+}
+
 export async function forgetPassword(ssid) {
   return api.forgetPassword(ssid)
 }
@@ -150,6 +155,30 @@ async function fileWrite(ns, path, text) {
   }
 }
 
+/*
+ * 删除 data 目录下的单个文件 (清理页用, 接口与 RK 版一致)。
+ * 优先用固件文件接口的删除能力; 没有则退回写空串(至少不占空间)。
+ */
+export async function removeDataFile(name) {
+  var f = String(name || '').replace(/^\/+/, '')
+  if (!f) return false
+  var d = ''
+  try { d = globalThis.$dataDir || '' } catch (e) { d = '' }
+  if (!d) return false
+  var ns = fileApi()
+  if (!ns) return false
+  var path = d + '/' + f
+  var rm = ns.removeFile || ns.remove || ns.unlink || (ns.fs && (ns.fs.remove || ns.fs.unlink))
+  if (typeof rm === 'function') {
+    try {
+      var r = rm.call(ns, path)
+      if (r && typeof r.then === 'function') await r
+      return true
+    } catch (e) { return false }
+  }
+  try { return await fileWrite(ns, path, '') } catch (e2) { return false }
+}
+
 export async function migrateLegacy() {
   var out = { moved: [], skipped: [], reason: '' }
   var ns = fileApi()
@@ -162,6 +191,10 @@ export async function migrateLegacy() {
     dir = globalThis.$dataDir || ''
   } catch (e) { dir = '' }
   if (!dir) { out.reason = '无 $dataDir, 跳过文件迁移'; return out }
+  /* 只搬一次(状态位 + 删源): 与 RK 版一致, 防止删掉的旧日志被再次拷回 */
+  var st0 = null
+  try { st0 = await readState() } catch (e) { st0 = null }
+  if (st0 && st0.migratedLegacy) { out.reason = '已迁移过'; return out }
   var pairs = [
     ['/userdisk/xiro/wifi_account.json', dir + '/wifi_account.json', '账号'],
     ['/userdisk/xiro/status.json', dir + '/status.json', '检测结果'],
@@ -171,8 +204,12 @@ export async function migrateLegacy() {
     var content = await fileRead(ns, pairs[i][0])
     if (!content) continue
     var exists = await fileRead(ns, pairs[i][1])
-    if (exists) { out.skipped.push(pairs[i][2]); continue }
-    if (await fileWrite(ns, pairs[i][1], content)) out.moved.push(pairs[i][2])
+    if (exists) out.skipped.push(pairs[i][2])
+    else if (await fileWrite(ns, pairs[i][1], content)) out.moved.push(pairs[i][2])
+    var rm = ns.removeFile || ns.remove || ns.unlink
+    if (typeof rm === 'function') {
+      try { var rr = rm.call(ns, pairs[i][0]); if (rr && typeof rr.then === 'function') await rr } catch (e9) {}
+    }
   }
   return out
 }

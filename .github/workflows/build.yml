@@ -6,46 +6,54 @@ on:
     tags: ['v*']
   workflow_dispatch:
     inputs:
+      device:
+        description: '构建目标（cfg.json 的键，或 all）'
+        type: choice
+        options: [all, rk, cvi]
+        default: all
       release:
         description: '构建后创建 Release 并上传 AMR'
         type: boolean
         default: true
 
+permissions:
+  contents: write
+
 jobs:
-  build:
+  # 读 .github/devices/cfg.json 生成矩阵：新增机型只改 cfg 与上面 options 一行
+  setup:
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: m
+        env:
+          TARGET: ${{ inputs.device }}
+        run: |
+          set -euo pipefail
+          WANT="${TARGET:-all}"
+          if [ "$WANT" = "all" ]; then
+            MATRIX=$(jq -c 'to_entries | map(.value + {key: .key})' .github/devices/cfg.json)
+          else
+            MATRIX=$(jq -c --arg k "$WANT" 'to_entries | map(select(.key == $k) | .value + {key: .key})' .github/devices/cfg.json)
+          fi
+          [ "$MATRIX" != "[]" ] || { echo "unknown device: $WANT"; exit 1; }
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          echo "矩阵: $MATRIX"
+
+  # 每个机型一个独立 job：工具链按 URL 下载，失败可单独重跑
+  build:
+    needs: setup
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install aarch64 cross toolchain
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            gcc-aarch64-linux-gnu \
-            g++-aarch64-linux-gnu \
-            cmake \
-            make
-          sudo rm -rf /var/lib/apt/lists/*
-
-      - name: Cross-compile libjsapi_panet.so (aarch64)
-        run: |
-          export CROSS_TOOLCHAIN_PREFIX=aarch64-linux-gnu-
-          cmake -B build/panet \
-            -DCMAKE_SYSTEM_NAME=Linux \
-            -DCMAKE_SYSTEM_PROCESSOR=aarch64 \
-            -DCMAKE_BUILD_TYPE=Release \
-            native/panet
-          cmake --build build/panet --parallel $(nproc)
-          mkdir -p ui/libs
-          cp -f build/panet/libjsapi_panet.so ui/libs/libjsapi_panet.so
-          file ui/libs/libjsapi_panet.so
-          aarch64-linux-gnu-readelf -h ui/libs/libjsapi_panet.so | grep -E 'Class|Machine'
-          aarch64-linux-gnu-readelf -d ui/libs/libjsapi_panet.so | grep NEEDED
-          aarch64-linux-gnu-nm -D ui/libs/libjsapi_panet.so | grep custom_init_jsapis
 
       - name: Setup Node.js 18
         uses: actions/setup-node@v4
@@ -58,47 +66,77 @@ jobs:
       - name: Install dependencies
         run: pnpm install -C ./ui
 
-      # ---- RK 版 (RK3562 / aarch64, 含自研 panet 原生库) ----
-      - name: Package AMR (RK3562 / aarch64)
+      # RK 原生库必须现场从 native/panet + native/sdk 源码编译，仓库不提交 .so。
+      # 工具链由 cfg.json 的 URL 下载并解包，仅当前 job 可见。
+      - name: Build native library from source (aarch64)
+        if: matrix.native
+        env:
+          TOOLCHAIN_URL: ${{ matrix.toolchain_url }}
+          TOOLCHAIN_DIR: ${{ matrix.toolchain_dir }}
+          TOOLCHAIN_GXX: ${{ matrix.toolchain_gxx }}
+          ABI_GLIBC: ${{ matrix.abi_glibc }}
+          ABI_GLIBCXX: ${{ matrix.abi_glibcxx }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/toolchain ui/libs
+          curl -fsSL "$TOOLCHAIN_URL" -o /tmp/toolchain.tar.bz2
+          tar -xf /tmp/toolchain.tar.bz2 -C /tmp/toolchain
+          CXX="/tmp/toolchain/$TOOLCHAIN_DIR/$TOOLCHAIN_GXX"
+          if [ ! -x "$CXX" ]; then
+            echo "toolchain compiler not found: $CXX"
+            find /tmp/toolchain -maxdepth 3 -name '*g++*' | head -20
+            exit 1
+          fi
+          CXX="$CXX" ABI_GLIBC="$ABI_GLIBC" ABI_GLIBCXX="$ABI_GLIBCXX" \
+            bash scripts/build-panet-universal.sh ui/libs/libjsapi_panet.so
+          file ui/libs/libjsapi_panet.so
+
+      # 无原生库的机型：用固件原生 JSAPI 实现覆盖平台服务，并去掉 libs/*.so
+      - name: Apply firmware-native platform layer
+        if: ${{ !matrix.native }}
+        run: |
+          set -euo pipefail
+          cp -f ui/src/services/platform/net-cvi.js    ui/src/services/net.js
+          cp -f ui/src/services/platform/store-cvi.js  ui/src/services/store.js
+          cp -f ui/src/services/platform/logger-cvi.js ui/src/services/logger.js
+          rm -f ui/libs/*.so
+
+      - name: Package AMR
         run: pnpm -C ui package
 
-      # ---- CVI 版 (CVITEK / RISC-V C906, 用固件原生 http/system_kv 模块) ----
-      # 平台差异全部收在 services/platform/ 下: 构建前用 CVI 实现覆盖对应服务文件,
-      # 并去掉自研 panet .so (该平台自带 $jsapi/http 等原生模块, 见 ADVANCED/CVI 说明)
-      - name: Package AMR (CVI / RISC-V)
+      - name: Collect AMR
         run: |
           set -euo pipefail
           APPID=$(node -p "require('./ui/package.json').appid")
           VER=$(node -p "require('./ui/package.json').version")
           VN=${VER//./_}
           mkdir -p out
-          cp -f "ui/${APPID}.${VN}.amr" "out/${APPID}.${VN}-rk.amr"
-          cp -f ui/src/services/platform/net-cvi.js    ui/src/services/net.js
-          cp -f ui/src/services/platform/store-cvi.js  ui/src/services/store.js
-          cp -f ui/src/services/platform/logger-cvi.js ui/src/services/logger.js
-          rm -f ui/libs/*.so
-          pnpm -C ui package
-          cp -f "ui/${APPID}.${VN}.amr" "out/${APPID}.${VN}-cvi.amr"
-          ls -la out/
+          cp -f "ui/${APPID}.${VN}.amr" "out/${APPID}.${VN}-${{ matrix.artifact }}.amr"
+          sha256sum out/*.amr
 
-      - name: Collect AMR
-        run: |
-          set -euo pipefail
-          ls -la out/
-          COUNT=$(ls out/*.amr | wc -l)
-          [ "$COUNT" -ge 2 ] || { echo "expected 2 AMR (rk + cvi), got $COUNT"; exit 1; }
-
-      - name: Upload AMR artifact
+      - name: Upload ${{ matrix.key }} AMR (${{ github.run_number }})
         uses: actions/upload-artifact@v4
         with:
-          name: wifi-login-amr
+          name: ${{ matrix.artifact }}-amr-files-${{ github.run_number }}
           path: ./out/*.amr
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 7
 
-      # ---- Release ----
-      # 触发条件: 打了 v* 标签, 或手动运行时勾选 release。
-      # 版本号以 ui/package.json 为准, 与 APP_VERSION 保持一致。
+  # ---- Release: 标签推送，或手动运行且勾选 release ----
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release == true || inputs.release == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all AMR artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: '*-amr-files-*'
+          path: out
+          merge-multiple: true
+
       - name: Resolve version
         id: ver
         run: |
@@ -106,11 +144,10 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
           else
-            V=$(node -p "require('./ui/package.json').version")
-            TAG="v${V}"
+            TAG="v$(node -p "require('./ui/package.json').version")"
           fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "版本号: ${TAG}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "版本号: $TAG"
 
       - name: Check release needed
         id: need
@@ -119,29 +156,20 @@ jobs:
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${{ inputs.release }}" == "true" ]]; then
-            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-              echo "exists=true" >> "$GITHUB_OUTPUT"
-              echo "Release $TAG 已存在, 将更新产物"
-            else
-              echo "exists=false" >> "$GITHUB_OUTPUT"
-              echo "将创建 Release $TAG"
-            fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TAG 已存在, 将更新产物"
           else
-            echo "exists=skip" >> "$GITHUB_OUTPUT"
-            echo "本次不发布 Release"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "将创建 Release $TAG"
           fi
 
       - name: Extract release notes from CHANGELOG
-        if: steps.need.outputs.exists != 'skip'
         run: |
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
           VER="${TAG#v}"
-          # 注意: 用 --notes-file 传文件, 不能用 --notes "$var" ——
-          # 反引号内容会被 shell 当成命令替换执行, 导致代码片段被吞掉。
           {
-            # 抽取 CHANGELOG.md 中该版本的段落 (到下一个 ## 或 [x.y.z]: 链接定义为止)
             awk -v v="$VER" '
               $0 ~ "^## \\[" v "\\]" { found=1; print "# " TAGNAME; next }
               found && /^## / { exit }
@@ -153,19 +181,17 @@ jobs:
             echo ''
             echo "由 GitHub Actions 自动发布 · commit \`${GITHUB_SHA::7}\`"
           } > release-notes.md
-          echo "----- release-notes.md -----"
           cat release-notes.md
 
       - name: Create or update Release
-        if: steps.need.outputs.exists != 'skip'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.ver.outputs.tag }}
         run: |
           set -euo pipefail
+          ls -la out/
           if [[ "${{ steps.need.outputs.exists }}" == "true" ]]; then
             gh release upload "$TAG" out/*.amr --repo "$GITHUB_REPOSITORY" --clobber
-            # 同步刷新说明文字 (CHANGELOG 可能已更新, upload 不会改 notes)
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           else
             gh release create "$TAG" out/*.amr \

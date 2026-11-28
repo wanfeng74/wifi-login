@@ -57,7 +57,7 @@
     </div>
 
     <div class="mask" v-if="ask.show">
-      <div class="dialog">
+      <div class="dialog" :style="dialogStyle">
         <text class="dlgtitle">确认操作</text>
         <text class="dlgtext">{{ ask.text }}</text>
         <div class="dlgbtns">
@@ -72,6 +72,7 @@
 <script>
 import { byId } from '../../services/portal-adapters/registry.js'
 import { log } from '../../services/logger.js'
+import { viewportMixin, fitPanelWidth } from '../../services/viewport.js'
 
 const REFRESH_MS = 15000
 /* 列表超过该时长未刷新则视为过期, 回到前台时自动拉取 */
@@ -80,8 +81,12 @@ const STALE_MS = 20000
 const MAX_FAILS = 2
 
 export default {
+  mixins: [viewportMixin],
   computed: {
     msgClass() { return this.msgType === 'error' ? 'error' : (this.msgType === 'warn' ? 'warn' : 'info') },
+    dialogStyle() {
+      return { width: fitPanelWidth(this.vpPx(520), this.vpWidth, this.vpPx(24)) + 'px' }
+    },
   },
   name: 'management',
   data() {
@@ -102,6 +107,7 @@ export default {
   },
   methods: {
     onShow() {
+      this.refreshViewport()
       if (this._started) {
         // 从其它页/输入法返回: 列表过期才刷新, 避免频繁请求
         if (this.loading || this.offing) return
@@ -338,6 +344,7 @@ export default {
 
     /* ---- 确认弹层 ---- */
     confirmOffOne(d) {
+      this.refreshViewport()
       var self = this
       var label = d.name || d.ipstr
       this.ask = {
@@ -350,6 +357,7 @@ export default {
       }
     },
     confirmOffAll() {
+      this.refreshViewport()
       var self = this
       if (!this.devices.length) {
         this.setMsg('当前无在线设备', 'warn')
@@ -423,19 +431,19 @@ export default {
  * 宽度全部百分比 + flex-wrap, 横条屏与竖屏都完整显示 */
 .page { width: 100%; height: 100%; background-color: #0b0c0e; flex-direction: column; }
 .bar {
-  width: 100%; height: 44px; background-color: #14161a;
+  width: 100%; min-height: 44px; background-color: #14161a;
   flex-direction: row; align-items: center; justify-content: space-between;
   padding-left: 16px; padding-right: 12px; flex-wrap: wrap;
 }
 .bartitle { font-size: 22px; color: #f2f4f8; font-weight: bold; }
 .baractions { flex-direction: row; align-items: center; flex-wrap: wrap; }
 .btn {
-  height: 30px; padding-left: 14px; padding-right: 14px; border-radius: 15px;
+  height: 32px; padding-left: 14px; padding-right: 14px; border-radius: 16px;
   align-items: center; justify-content: center; margin-left: 8px;
 }
 .btn.ghost { background-color: #24272e; }
 .btn.danger { background-color: #b3261e; }
-.btn.sm { height: 28px; padding-left: 12px; padding-right: 12px; border-radius: 14px; margin-left: 8px; }
+.btn.sm { height: 30px; padding-left: 12px; padding-right: 12px; border-radius: 15px; margin-left: 8px; }
 .btntext { font-size: 14px; color: #f2f4f8; }
 .summary {
   width: 100%; flex-direction: row; padding: 8px 16px; flex-wrap: wrap;
@@ -443,7 +451,7 @@ export default {
 }
 .sumcell { flex-direction: column; margin-right: 24px; }
 .sumcell-num { margin-right: 0; }
-.sumk { font-size: 12px; color: #6b7480; }
+.sumk { font-size: 13px; color: #6b7480; }
 .sumv { font-size: 14px; color: #d7dce4; }
 .sumnum { font-size: 18px; color: #4c9aff; font-weight: bold; }
 .list { flex: 1; padding-left: 14px; padding-right: 14px; padding-top: 8px; }
@@ -455,15 +463,15 @@ export default {
 .itemmain { flex: 1; flex-direction: column; }
 .itemrow { flex-direction: row; align-items: center; flex-wrap: wrap; }
 .itemname { font-size: 15px; color: #f2f4f8; }
-.itemmeta { font-size: 12px; color: #9aa4b2; margin-top: 2px; }
+.itemmeta { font-size: 13px; color: #9aa4b2; margin-top: 2px; }
 .tag {
   padding-left: 8px; padding-right: 8px; height: 18px; border-radius: 9px;
   background-color: #1b2735; align-items: center; justify-content: center; margin-left: 8px;
 }
-.tagtext { font-size: 11px; color: #4c9aff; }
+.tagtext { font-size: 12px; color: #4c9aff; }
 .empty { font-size: 14px; color: #6b7480; padding-top: 12px; }
 .foot {
-  width: 100%; height: 34px; flex-direction: row; align-items: center;
+  width: 100%; min-height: 34px; flex-direction: row; align-items: center;
   padding-left: 16px; padding-right: 16px; background-color: #101215;
   border-top-width: 1px; border-top-color: #24272e;
 }
@@ -479,7 +487,7 @@ export default {
   background-color: rgba(0, 0, 0, 0.62); align-items: center; justify-content: center;
 }
 .dialog {
-  width: 66%; max-width: 520px; background-color: #14161a; border-radius: 10px;
+  background-color: #14161a; border-radius: 10px;
   padding: 12px 14px; flex-direction: column;
 }
 .dlgtitle { font-size: 17px; color: #f2f4f8; font-weight: bold; margin-bottom: 6px; }

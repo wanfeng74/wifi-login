@@ -1,0 +1,17 @@
+{
+  "rk": {
+    "name": "RK3562 (aarch64, X 系列)",
+    "native": true,
+    "artifact": "rk",
+    "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/aarch64--glibc--stable-2018.11-1.tar.bz2",
+    "toolchain_dir": "aarch64--glibc--stable-2018.11-1",
+    "toolchain_gxx": "bin/aarch64-buildroot-linux-gnu-g++",
+    "abi_glibc": "2.27",
+    "abi_glibcxx": "3.4.25"
+  },
+  "cvi": {
+    "name": "固件原生 JSAPI (CVI S/X 系列、A6 Pro)",
+    "native": false,
+    "artifact": "cvi"
+  }
+}

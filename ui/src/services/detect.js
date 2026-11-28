@@ -289,7 +289,10 @@ function describe(e) {
 
 function portalResult(probe, redirectUrl, resp) {
   var bodyText = resp ? resp.text : ''
-  var url = redirectUrl || extractRedirect(bodyText)
+  var baseUrl = resp ? (resp.finalUrl || resp.url || '') : ''
+  var url = resolvePortalUrl(redirectUrl || extractRedirect(bodyText), baseUrl)
+  /* 部分固件只回最终 URL, 没有 Location; 若它本身就是门户地址也保留下来。 */
+  if (!url && /portal|wlanuserip=|paip=|userip=|userurl=/i.test(baseUrl)) url = baseUrl
   var info = parsePortalUrl(url)
   return {
     status: 'portal',
@@ -365,6 +368,21 @@ export function extractRedirect(text) {
 
 function trimUrl(u) {
   return u.replace(/["'>\s]+$/, '')
+}
+
+/* 将 302/脚本中的相对 Portal 地址还原为绝对地址; 不把探测源误当门户服务器。 */
+export function resolvePortalUrl(url, baseUrl) {
+  var u = trimUrl(String(url || ''))
+  if (!u) return ''
+  if (/^https?:\/\//i.test(u)) return u
+  var b = String(baseUrl || '')
+  var origin = b.match(/^https?:\/\/[^\/?#]+/i)
+  if (!origin) return ''
+  if (u.indexOf('//') === 0) return 'http:' + u
+  if (u.charAt(0) === '/') return origin[0] + u
+  var path = b.slice(origin[0].length).split('?')[0].split('#')[0]
+  var slash = path.lastIndexOf('/')
+  return origin[0] + (slash >= 0 ? path.slice(0, slash + 1) : '/') + u
 }
 
 /* 把跳转 URL 拆成 serverBase + 参数 */

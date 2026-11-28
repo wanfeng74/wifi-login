@@ -1,7 +1,7 @@
 {
   "name": "wifi-login",
   "appid": "8001865309000001",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "description": "WiFi 网络认证 + 设备管理 (Panabit / H3C iMC Portal) for 有道词典笔, 支持外部小程序调用",
   "icon": "",
   "quickjs": {
@@ -10,9 +10,9 @@
   },
   "single-js-bundle": false,
   "scripts": {
-    "build": "aiot-cli -p",
-    "build:dev": "aiot-cli",
-    "package": "aiot-cli -c -q -p"
+    "build": "node scripts/configure.mjs && aiot-cli -p",
+    "build:dev": "node scripts/configure.mjs && aiot-cli",
+    "package": "node scripts/configure.mjs && aiot-cli -c -q -p"
   },
   "keywords": [
     "iot",

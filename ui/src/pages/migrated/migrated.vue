@@ -4,7 +4,7 @@
       <text class="bartitle">{{ isUpdate ? '更新完成' : '迁移已完成' }}</text>
     </div>
 
-    <div class="body">
+    <scroller class="body">
       <div class="okcard">
         <text class="oktitle">{{ headline }}</text>
         <text class="oksub">{{ subtitle }}</text>
@@ -15,7 +15,7 @@
 
       <text class="tip">数据现在都在应用自己的数据目录里，可在「设置 → 空间清理」中一次性清除；
         账号与密码保持原样，不需要重新登录。</text>
-    </div>
+    </scroller>
 
     <div class="foot">
       <div class="btn primary" @click="done"><text class="btntext">知道了</text></div>
@@ -27,9 +27,11 @@
 import { APP_VERSION } from '../../services/version.js'
 import { writeState } from '../../services/store.js'
 import { log } from '../../services/logger.js'
+import { viewportMixin } from '../../services/viewport.js'
 
 export default {
   name: 'migrated',
+  mixins: [viewportMixin],
   data() {
     return { kind: 'migrate', items: [], prev: '', rows: [], isUpdate: false }
   },
@@ -53,7 +55,7 @@ export default {
       for (var i = 0; i < items.length; i++) rows.push('· ' + items[i] + ' 已并入应用数据目录')
       this.rows = rows
     },
-    onShow() {},
+    onShow() { this.refreshViewport() },
     onHide() {},
     onUnload() {},
     async done() {
@@ -70,7 +72,7 @@ export default {
 <style>
 .page { width: 100%; height: 100%; background-color: #0b0c0e; flex-direction: column; }
 .bar {
-  width: 100%; height: 44px; background-color: #14161a;
+  width: 100%; min-height: 44px; background-color: #14161a;
   flex-direction: row; align-items: center; padding-left: 16px;
 }
 .bartitle { font-size: 22px; color: #f2f4f8; font-weight: bold; }

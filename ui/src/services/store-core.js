@@ -24,7 +24,7 @@ export function createStore(io) {
   }
 
   function emptySlot() {
-    return { username: '', password: '', remember: false, adapter: '', server: '' }
+    return { username: '', password: '', remember: false, adapter: '', server: '', updatedAt: 0 }
   }
 
   function defaults() {
@@ -38,6 +38,7 @@ export function createStore(io) {
     out.remember = raw.remember === true
     out.adapter = typeof raw.adapter === 'string' ? raw.adapter : ''
     out.server = typeof raw.server === 'string' ? raw.server : ''
+    out.updatedAt = Number(raw.updatedAt) || 0
     if (raw.password) {
       try {
         out.password = paAesDecode(raw.password)
@@ -77,6 +78,7 @@ export function createStore(io) {
       remember: slot.remember === true,
       adapter: slot.adapter || '',
       server: slot.server || '',
+      updatedAt: Number(slot.updatedAt) || 0,
     }
   }
 
@@ -253,9 +255,43 @@ export function createStore(io) {
       remember: acc.remember === true,
       adapter: acc.adapter || '',
       server: acc.serverBase || '',
+      updatedAt: Date.now(),
     }
     if (acc.serverBase) db.serverBase = acc.serverBase
     return write()
+  }
+
+  /*
+   * 列出已保存的账号【摘要】: 手动输入认证服务器时, 让用户挑一个存过密码的网络复用凭据。
+   * 只返回元信息, 绝不返回密码明文或密文 —— 选中后由调用方 loadAccount(ssid) 取用。
+   * 排序: 当前网络优先, 其余按最近写入时间倒序; 从未存过账号的空槽位不返回。
+   */
+  async function listAccountSummaries(currentSsid) {
+    var db = await read()
+    var cur = normalizeSsid(currentSsid)
+    var out = []
+    for (var k in db.accounts) {
+      if (!Object.prototype.hasOwnProperty.call(db.accounts, k)) continue
+      var slot = db.accounts[k]
+      if (!slot || (!slot.username && !slot.password)) continue
+      out.push({
+        ssid: k,
+        username: slot.username || '',
+        hasPassword: !!slot.password,
+        remember: slot.remember === true,
+        adapter: slot.adapter || '',
+        server: slot.server || '',
+        updatedAt: slot.updatedAt || 0,
+      })
+    }
+    out.sort(function (a, b) {
+      var ac = a.ssid === cur ? 1 : 0
+      var bc = b.ssid === cur ? 1 : 0
+      if (ac !== bc) return bc - ac
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+      return a.ssid < b.ssid ? -1 : (a.ssid > b.ssid ? 1 : 0)
+    })
+    return out
   }
 
   async function forgetPassword(ssid) {
@@ -297,17 +333,30 @@ export function createStore(io) {
    * 都没有则本次运行内存态 —— 三档都不会影响账号数据。
    */
   var _stateMem = null
+  var _stateLoading = null
   async function readState() {
     if (_stateMem) return _stateMem
-    var out = {}
+    /* 并发保护: 启动期多处会同时读状态(迁移 / 兼容性检测 / 页面初始化)。
+     * 原先各自 await 后无条件写 _stateMem, 晚返回的那次会用旧值覆盖先到的,
+     * 表现就是"存储(键值/文件写入无效)"——刚写进去的字段读不回来(真机实测)。
+     * 这里只发起一次加载, 所有调用者共用同一结果。 */
+    if (_stateLoading) return await _stateLoading
+    _stateLoading = (async function () {
+      var out = {}
+      try {
+        var kv = await kvRead(KV_KEY + '_state')
+        var raw = kv.ok ? kv.value : null
+        if (!raw && io.readKey) raw = await io.readKey('state')
+        if (raw) out = JSON.parse(raw) || {}
+      } catch (e) { out = {} }
+      _stateMem = out
+      return out
+    })()
     try {
-      var kv = await kvRead(KV_KEY + '_state')
-      var raw = kv.ok ? kv.value : null
-      if (!raw && io.readKey) raw = await io.readKey('state')
-      if (raw) out = JSON.parse(raw) || {}
-    } catch (e) { out = {} }
-    _stateMem = out
-    return out
+      return await _stateLoading
+    } finally {
+      _stateLoading = null
+    }
   }
 
   async function writeState(patch) {
@@ -328,6 +377,7 @@ export function createStore(io) {
 
   return {
     loadAccount: loadAccount,
+    listAccountSummaries: listAccountSummaries,
     clearAllAccounts: clearAllAccounts,
     readState: readState,
     writeState: writeState,

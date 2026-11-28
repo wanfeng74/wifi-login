@@ -8,13 +8,15 @@
       </div>
       <div class="baractions">
         <div class="btn ghost" @click="openDiag"><text class="btntext">检测</text></div>
-        <div class="btn ghost" @click="openFeedback"><text class="btntext">反馈</text></div>
+        <div class="btn ghost" v-if="feedbackEnabled" @click="openFeedback"><text class="btntext">反馈</text></div>
         <div class="btn ghost" @click="openAbout"><text class="btntext">关于</text></div>
         <div class="btn primary" @click="runCheck(null, true)">
           <text class="btntext">{{ checking ? '检测中…' : '重新检测' }}</text>
         </div>
       </div>
     </div>
+
+    <scroller class="body">
 
     <!-- 状态卡: 结论 + 依据 -->
     <div class="status" :class="stateClass">
@@ -26,7 +28,6 @@
         <text class="metaline" v-if="probeName">连通性 {{ probeName }}</text>
         <text class="metaline" v-if="serverShow">服务器 {{ serverShow }}</text>
         <text class="metaline warnline" v-if="compatWarn">兼容性 {{ compatWarn }}</text>
-        <text class="metaline" v-if="portalPage">跳转 {{ portalPage }}</text>
         <text class="metaline" v-if="deviceIp">本机 {{ deviceIp }}</text>
       </div>
     </div>
@@ -79,7 +80,7 @@
 
     <!-- 手动服务器 -->
     <div class="panel" v-if="showManualServer">
-      <div class="field wide" @click="editServer">
+      <div class="fieldwide" @click="editServer">
         <text class="fieldlabel">服务器</text>
         <text class="fieldvalue" v-if="manualServer">{{ manualServer }}</text>
         <text class="fieldvalue placeholder" v-if="!manualServer">点此输入认证服务器 IP[:端口]</text>
@@ -87,7 +88,17 @@
       <div class="actions">
         <div class="btn primary" @click="applyManualServer"><text class="btntext">确 定</text></div>
       </div>
+      <div class="savedaccounts" v-if="savedAccounts.length">
+        <text class="panellabel">复用已存凭据（不替换上方服务器）</text>
+        <div class="chips">
+          <div class="chip" v-for="a in savedAccounts" :key="a.ssid" @click="pickSavedAccount(a)">
+            <text class="chiptext" :class="{ on: selectedSavedSsid === a.ssid }">{{ a.ssid || '未知网络' }} · {{ a.username || '无账号' }}{{ a.hasPassword ? ' · 已存密码' : ' · 仅账号' }}</text>
+          </div>
+        </div>
+      </div>
     </div>
+
+    </scroller>
 
     <!-- 底部状态条 -->
     <div class="foot">
@@ -99,11 +110,13 @@
 
 <script>
 import { checkPortal } from '../../services/detect.js'
-import { all as allAdapters, byId, detectAdapter } from '../../services/portal-adapters/registry.js'
-import { loadAccount, saveAccount } from '../../services/store.js'
+import { all as allAdapters, byId, detectAdapter, probeAdapters } from '../../services/portal-adapters/registry.js'
+import { loadAccount, saveAccount, listAccountSummaries } from '../../services/store.js'
 import { getCompat, compatLine } from '../../services/compat.js'
 import { wifiSsid, writeStatusFile } from '../../services/net.js'
 import { confirmServerUsable } from '../../services/server-probe.js'
+import { viewportMixin } from '../../services/viewport.js'
+import { FEEDBACK_ENABLED } from '../../services/features.js'
 import { log, initLog } from '../../services/logger.js'
 import { SystemIme } from '../../services/ime.js'
 
@@ -116,9 +129,11 @@ var CHECK_THROTTLE_MS = 30000
 var PROBE_MAX_BYTES = 4096
 export default {
   name: 'index',
+  mixins: [viewportMixin],
   data() {
     return {
       pageState: 'busy', // free | ok | portal | offline | busy | manual
+      feedbackEnabled: FEEDBACK_ENABLED,
       probeName: '',
       serverShow: '',
       serverBase: '',
@@ -145,6 +160,8 @@ export default {
       showForm: false,
       showManualServer: false,
       manualServer: '',
+      savedAccounts: [],
+      selectedSavedSsid: '',
       msg: '',
       msgType: 'info',
     }
@@ -176,6 +193,7 @@ export default {
   },
   methods: {
     onShow() {
+      this.refreshViewport()
       /* 兼容性: 启动检测已在 app.js 跑过, 这里只取结果; 未出结果就不显示 */
       var c0 = getCompat()
       this.compatWarn = c0 && c0.level !== 'ok' ? compatLine(c0) : ''
@@ -261,6 +279,7 @@ export default {
         self._serverTrusted = acc.trusted === true
         self._rememberedAdapter = acc.adapter || '' // 该 WiFi 上次成功登录用的适配器
         log('配置', 'wifi=' + (self._ssid || '(未知)') + ' 已存账号=' + (acc.username || '无'))
+        self.refreshSavedAccounts()
         self.runCheck()
       })
     },
@@ -420,7 +439,7 @@ export default {
       $falcon.navTo('diag', {})
     },
     openFeedback() {
-      $falcon.navTo('feedback', {})
+      if (this.feedbackEnabled) $falcon.navTo('feedback', {})
     },
     openAbout() {
       $falcon.navTo('about', {})
@@ -825,7 +844,7 @@ export default {
      *   2) 识别不出 (全部 0 分) 用该 WiFi 记住的适配器 (上次成功登录所用)
      *   3) 再不行返回 null, 框架显示"认证类型"选择行让用户手选
      */
-    _pickAdapter(det) {
+    async _pickAdapter(det) {
       var ctx = {
         portalPage: det && det.portalPage,
         pageTitle: det && det.pageTitle,
@@ -843,6 +862,17 @@ export default {
       if (remembered) {
         log('适配器', '识别不出, 用记住的 ' + remembered.id)
         return remembered
+      }
+      /* 兜底: 特征全缺(评分 0)且没有记忆时, 直接问服务器 —— 实测 302 Location
+       * 被网关截断/snippet 为空时评分会掉到 0, 只剩手选, 用户报"几率识别不出" */
+      if (ctx.serverBase) {
+        var notes = []
+        var pb = await probeAdapters(ctx.serverBase, ctx.params || {}, notes)
+        log('适配器', '特征不足, 主动探测: ' + (notes.join(' | ') || '无 probe'))
+        if (pb && pb.score >= 40) {
+          log('适配器', '探测选中 ' + pb.adapter.id + ' score=' + pb.score)
+          return pb.adapter
+        }
       }
       return null
     },
@@ -895,7 +925,7 @@ export default {
       }
 
       log('适配器', '开始识别 serverBase=' + serverBase)
-      var adapter = this._pickAdapter(det)
+      var adapter = await this._pickAdapter(det)
       if (!adapter) {
         this.pageState = 'manual'
         this.showForm = false
@@ -958,6 +988,7 @@ export default {
         this.showManualServer = true
         this.showAdapterPick = true
         this.manualServer = this.serverShow
+        this.refreshSavedAccounts()
         this.setMsg('服务器无响应（' + (res.msg || '') + '），可手动输入正确地址', 'warn')
         return
       }
@@ -984,6 +1015,27 @@ export default {
     },
 
     /* ---- 手动服务器 ---- */
+    async refreshSavedAccounts() {
+      try {
+        var list = await listAccountSummaries(this._ssid || '')
+        this.savedAccounts = list || []
+      } catch (e) {
+        this.savedAccounts = []
+      }
+    },
+    /* 只复用所选网络的账号/密码与认证类型；服务器仍保留用户当前输入，避免串网。 */
+    async pickSavedAccount(summary) {
+      if (!summary) return
+      var acc = await loadAccount(summary.ssid)
+      this.username = acc.username || ''
+      this.password = acc.password || ''
+      this.remember = acc.remember === true && !!acc.password
+      this.pwdRevealed = false
+      this.selectedSavedSsid = summary.ssid
+      this.ssid = summary.ssid
+      if (acc.adapter && byId(acc.adapter)) this.activeAdapterId = acc.adapter
+      this.setMsg('已填入该网络的凭据；请确认服务器地址与认证类型后登录', 'info')
+    },
     /* 自动探测不到/连不上服务器时, 手动输入 IP[:端口] 或主机名;
      * 认证类型也由用户点选 (未选时保留输入的地址, 先让用户选类型) */
     applyManualServer() {
@@ -1091,6 +1143,7 @@ export default {
         await saveAccount(acc0, ssidKey)
         log('配置', '仅记住账号(未勾选记住密码) wifi=' + (ssidKey || '未知'))
       }
+      await this.refreshSavedAccounts()
       this.verifyOnline(gen)
     },
 
@@ -1151,8 +1204,9 @@ export default {
  * 成功 #35c46b / 警示 #ffb020 / 危险 #e5484d / 文字 #f2f4f8 / 次要 #9aa4b2 / 弱 #6b7480
  * 顶栏 44 · 圆角 8 · 间距 8/12/16 · 宽度全部百分比 + flex-wrap(横条屏与竖屏通用) */
 .page { width: 100%; height: 100%; background-color: #0b0c0e; flex-direction: column; }
+.body { flex: 1; width: 100%; }
 .bar {
-  width: 100%; height: 44px; background-color: #14161a;
+  width: 100%; min-height: 44px; background-color: #14161a;
   flex-direction: row; align-items: center; justify-content: space-between;
   padding-left: 14px; padding-right: 10px; flex-wrap: wrap;
 }
@@ -1165,7 +1219,7 @@ export default {
 .brandname { font-size: 20px; color: #f2f4f8; font-weight: bold; }
 .baractions { flex-direction: row; align-items: center; flex-wrap: wrap; }
 .btn {
-  height: 30px; padding-left: 14px; padding-right: 14px; border-radius: 15px;
+  height: 32px; padding-left: 16px; padding-right: 16px; border-radius: 16px;
   align-items: center; justify-content: center; margin-left: 8px;
 }
 .btn.ghost { background-color: #24272e; }
@@ -1173,7 +1227,7 @@ export default {
 .btn.danger { background-color: #b3261e; }
 .btntext { font-size: 14px; color: #ffffff; }
 .status {
-  width: 100%; flex-direction: row; padding: 8px 14px; flex-wrap: wrap;
+  width: 100%; flex-direction: row; padding: 10px 14px; flex-wrap: wrap;
   background-color: #101215; border-bottom-width: 1px; border-bottom-color: #24272e;
   border-left-width: 3px; border-left-color: #24272e;
 }
@@ -1196,8 +1250,8 @@ export default {
 .dot.info { background-color: #4c9aff; }
 .dot.warn { background-color: #ffb020; }
 .dot.error { background-color: #e5484d; }
-.statetext { font-size: 18px; color: #f2f4f8; font-weight: bold; }
-.metaline { font-size: 12px; color: #9aa4b2; margin-right: 14px; }
+.statetext { font-size: 19px; color: #f2f4f8; font-weight: bold; }
+.metaline { font-size: 13px; color: #9aa4b2; margin-right: 16px; line-height: 18px; }
 .warnline { color: #ffb020; }
 .panel {
   width: 100%; padding: 8px 14px; flex-direction: row; align-items: center; flex-wrap: wrap;
@@ -1210,7 +1264,12 @@ export default {
   background-color: #14161a; border-radius: 8px; padding-left: 10px; padding-right: 10px;
   flex-direction: row; align-items: center; border-width: 1px; border-color: #24272e;
 }
-.field.wide { max-width: none; }
+.fieldwide {
+  height: 32px; width: 100%; max-width: 100%; flex: none; margin-bottom: 4px;
+  background-color: #14161a; border-radius: 8px; padding-left: 10px; padding-right: 10px;
+  flex-direction: row; align-items: center; border-width: 1px; border-color: #24272e;
+}
+.savedaccounts { width: 100%; flex-direction: row; align-items: center; flex-wrap: wrap; }
 .fieldlabel { font-size: 13px; color: #6b7480; margin-right: 8px; }
 .fieldvalue { font-size: 14px; color: #f2f4f8; flex: 1; }
 .placeholder { color: #5c6470; }
@@ -1223,14 +1282,14 @@ export default {
 .actions { flex-direction: row; align-items: center; flex-wrap: wrap; }
 .chips { flex-direction: row; flex-wrap: wrap; flex: 1; }
 .chip {
-  height: 28px; padding-left: 12px; padding-right: 12px; border-radius: 14px;
+  height: 30px; padding-left: 12px; padding-right: 12px; border-radius: 15px;
   background-color: #14161a; border-width: 1px; border-color: #24272e;
   align-items: center; justify-content: center; margin-right: 8px; margin-bottom: 4px;
 }
 .chiptext { font-size: 13px; color: #9aa4b2; }
 .chiptext.on { color: #4c9aff; font-weight: bold; }
 .foot {
-  width: 100%; height: 30px; flex-direction: row; align-items: center;
+  width: 100%; min-height: 30px; flex-direction: row; align-items: center;
   padding-left: 14px; padding-right: 14px; background-color: #101215;
   border-top-width: 1px; border-top-color: #24272e;
 }

@@ -46,6 +46,33 @@ import { h3cImc } from './h3c-imc.js'
 /* 注册顺序 = 认证类型选择列表的顺序; 自动识别按 match() 评分取最高, 与顺序无关 */
 var ADAPTERS = [panabit, h3cImc]
 
+/*
+ * 特征探测兜底: detectAdapter 评分为 0 (门户 302 Location 被截断 / snippet 空 /
+ * 从记忆进入等) 时, 逐个调用适配器的可选 probe(serverBase, p), 取分最高者。
+ * 串行: 探测要发真请求, 两家都探也就 2×8s 上限; 有一家 >=90 直接短路。
+ * 返回 { adapter, score, info } 或 null。
+ */
+export async function probeAdapters(serverBase, p, notes) {
+  var best = null
+  for (var i = 0; i < ADAPTERS.length; i++) {
+    var a = ADAPTERS[i]
+    if (typeof a.probe !== 'function') continue
+    var res = null
+    try {
+      res = await a.probe(serverBase, p)
+    } catch (e) {
+      res = { ok: false, score: 0, info: '异常 ' + (e && e.message ? e.message : e) }
+    }
+    var line = a.id + ' score=' + ((res && res.score) || 0) + ' ' + ((res && res.info) || '')
+    if (notes) notes.push(line)
+    if (res && res.score > 0 && (!best || res.score > best.score)) {
+      best = { adapter: a, score: res.score, info: res.info }
+    }
+    if (best && best.score >= 90) break
+  }
+  return best
+}
+
 /* 全部已注册适配器 (认证类型选择列表) */
 export function all() {
   return ADAPTERS

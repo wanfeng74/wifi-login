@@ -9,14 +9,15 @@
 
     <scroller class="body">
       <div class="warncard">
-        <text class="warntitle">将清除本应用保存的全部账号</text>
-        <text class="warnsub">此操作不可撤销，清除后需要重新登录 WiFi</text>
+        <text class="warntitle">将清除账号、日志与检测缓存</text>
+        <text class="warnsub">清除后需重新登录 WiFi；日志与缓存可重新生成</text>
       </div>
 
       <text class="section">会被清除的内容</text>
       <text class="li">· 当前网络与其他网络记住的用户名、密码</text>
       <text class="li">· 各网络的认证服务器地址与所选认证类型</text>
-      <text class="li">· 最近一次的检测结果缓存</text>
+      <text class="li">· 运行日志（wifi.log）与旧版残留（wifi.log.legacy）</text>
+      <text class="li">· 最近一次的检测结果缓存（status.json）</text>
 
       <text class="section">不会被清除的内容</text>
       <text class="li">· 应用本身与本页设置</text>
@@ -28,23 +29,25 @@
     <div class="foot">
       <div class="btn ghost" @click="goBack"><text class="btntext">取消</text></div>
       <div class="btn danger" @click="doClear">
-        <text class="btntext">{{ result ? '完成' : (busy ? '清除中…' : '确认清除全部账号') }}</text>
+        <text class="btntext">{{ result ? '完成' : (busy ? '清除中…' : '清除账号与日志') }}</text>
       </div>
     </div>
   </div>
 </template>
 
 <script>
-import { clearAllAccounts } from '../../services/store.js'
-import { log } from '../../services/logger.js'
+import { clearAllAccounts, removeDataFile } from '../../services/store.js'
+import { log, removeLogFiles } from '../../services/logger.js'
+import { viewportMixin } from '../../services/viewport.js'
 
 export default {
   name: 'cleanUp',
+  mixins: [viewportMixin],
   data() {
     return { busy: false, result: '' }
   },
   methods: {
-    onShow() {},
+    onShow() { this.refreshViewport() },
     onHide() {},
     onUnload() {},
     goBack() { this.$page.finish() },
@@ -53,10 +56,20 @@ export default {
       if (this.busy) return
       this.busy = true
       try {
+        /* 1) 账号槽位 */
         var r = await clearAllAccounts()
         var n = (r && r.cleared) || 0
-        log('清理', 'clearAllAccounts ok=' + (r && r.ok) + ' cleared=' + n)
-        this.result = n > 0 ? ('已清除 ' + n + ' 个网络的账号') : '已清除（此前没有保存的账号）'
+        /* 2) 一并真删日志/旧日志/检测结果: 旧版只写空串或根本删不掉(panet 无删除接口),
+              用户只能 adb 手删; 这是"缓存只增不减"的根治 */
+        var logOk = await removeLogFiles()
+        var stOk = await removeDataFile('status.json')
+        var legOk = await removeDataFile('wifi.log.legacy')
+        this.result = '已清除 ' + n + ' 个网络的账号，' +
+          '日志' + (logOk ? '已删' : '删除失败') + '、' +
+          '检测结果' + (stOk ? '已删' : '删除失败') +
+          (legOk ? '、旧日志已删' : '')
+        /* 3) 清完最后记一行: 新 wifi.log 只含这一行, 不会刚清完就又变大 */
+        log('清理', 'clear ok accounts=' + n + ' log=' + logOk + ' status=' + stOk)
       } catch (e) {
         log('清理', 'clearAllAccounts 异常 ' + (e && e.message ? e.message : e))
         this.result = '清除失败：' + (e && e.message ? e.message : e)
@@ -71,7 +84,7 @@ export default {
 /* 与其它页面同一套设计语言; 宽度全部百分比, 横屏竖屏通用 */
 .page { width: 100%; height: 100%; background-color: #0b0c0e; flex-direction: column; }
 .bar {
-  width: 100%; height: 44px; background-color: #14161a;
+  width: 100%; min-height: 44px; background-color: #14161a;
   flex-direction: row; align-items: center; justify-content: space-between;
   padding-left: 16px; padding-right: 12px; flex-wrap: wrap;
 }
@@ -89,7 +102,7 @@ export default {
 .result { margin-top: 10px; }
 .resulttext { font-size: 15px; color: #35c46b; }
 .foot {
-  width: 100%; height: 52px; flex-direction: row; align-items: center;
+  width: 100%; min-height: 52px; flex-direction: row; align-items: center;
   justify-content: flex-end; padding-right: 16px; flex-wrap: wrap;
 }
 .btn {

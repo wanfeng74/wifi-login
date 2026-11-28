@@ -87,12 +87,34 @@ export async function saveAccount(acc, ssid) {
   return api.saveAccount(acc, ssid)
 }
 
+/* 已保存网络的账号摘要(不含密码), 供手动服务器场景挑选复用 */
+export async function listAccountSummaries(currentSsid) {
+  return api.listAccountSummaries(currentSsid)
+}
+
 export async function forgetPassword(ssid) {
   return api.forgetPassword(ssid)
 }
 
 export async function clearAccount(ssid) {
   return api.clearAccount(ssid)
+}
+
+/*
+ * 删除 data 目录下的单个文件 (清理页用): wifi.log / wifi.log.legacy / status.json。
+ * 不存在也算成功(幂等), panet.removeFile 对 ENOENT 不报错。
+ */
+export async function removeDataFile(name) {
+  var d = dataDir()
+  if (!d) return false
+  var f = String(name || '').replace(/^\/+/, '')
+  if (!f) return false
+  try {
+    await client().removeFile(d + '/' + f)
+    return true
+  } catch (e) {
+    return false
+  }
 }
 
 /* 清除全部网络槽位的账号(设置里"空间清理"入口用) */
@@ -119,6 +141,13 @@ export async function migrateLegacy() {
   var skipped = []
   var d = dataDir()
   if (!d) return { moved: moved, skipped: skipped }
+  /* 一次性标记用 data 目录下的标记文件, 不走 state 层 —— 迁移发生在启动早期,
+   * 与兼容性检测的状态读并发, 共用 state 会互相干扰 */
+  var mark = d + '/.legacy_migrated'
+  try {
+    var done = await client().readFile(mark)
+    if (done) return { moved: moved, skipped: skipped, reason: '已迁移过' }
+  } catch (e0) {}
   var pairs = [
     ['/userdisk/xiro/wifi_account.json', d + '/wifi_account.json', '账号'],
     ['/userdisk/xiro/status.json', d + '/status.json', '检测结果'],
@@ -133,11 +162,15 @@ export async function migrateLegacy() {
       if (!content) continue
       var exists = ''
       try { exists = await client().readFile(dst) } catch (e1) { exists = '' }
-      if (exists) { skipped.push(label); continue }
-      await client().writeFile(dst, content)
-      moved.push(label)
+      if (exists) { skipped.push(label) }
+      else {
+        await client().writeFile(dst, content)
+        moved.push(label)
+      }
+      try { await client().removeFile(src) } catch (e3) {}
     } catch (e2) {}
   }
+  try { await client().writeFile(mark, '1') } catch (e4) {}
   return { moved: moved, skipped: skipped }
 }
 

@@ -20,12 +20,19 @@
       <text class="row">· 连通性测试 / 账号密码登录 / 在线设备管理</text>
       <text class="row">· 内置 Panabit 与 H3C iMC 适配器，更多认证系统见 ADAPTER.md</text>
 
+      <text class="section">项目状态</text>
+      <text class="row">· 由于学业压力，本项目自 1.1.6 起暂停开发，不再承诺持续维护或持续适配新固件</text>
+      <text class="row">· 现有源码按现状保留，欢迎 Fork 后自行编译并发起更新</text>
+      <text class="row">· 仓库会酌情受理部分 PR，不保证全部接受或固定回复时间</text>
+      <text class="row">· 若项目对你有帮助，欢迎 Star 仓库</text>
+      <text class="row">· 反馈页已停止受理问题反馈</text>
+
       <text class="section">开源</text>
-      <text class="row coderow" @click="qrKind = 'gh'">https://github.com/xiroic-x/wifi-login</text>
+      <text class="row coderow" @click="openQr('gh')">https://github.com/xiroic-x/wifi-login</text>
       <text class="row">· 许可：框架 GPLv3 / 适配器与平台层 MIT（分层许可）</text>
 
       <text class="section">用户群</text>
-      <div class="qqrow" @click="qrKind = 'qq'">
+      <div class="qqrow" @click="openQr('qq')">
         <div class="qqbadge"><text class="qqbadge-text">QQ</text></div>
         <div class="qqtexts">
           <text class="qqnum">QQ 群：1132515689</text>
@@ -39,7 +46,7 @@
 
       <text class="section">设备兼容性</text>
       <text class="row">· 已实测机型见 README 的「支持机型与产物」</text>
-      <text class="row">· 遇到问题请附机型、SKU 与「功能检测」页的自检结果提 Issue</text>
+      <text class="row">· 反馈页已停止受理问题反馈；如需继续维护，请 Fork 仓库并发起更新或 PR</text>
     </scroller>
 
     <div class="statusbar">
@@ -48,9 +55,9 @@
 
     <!-- 二维码弹层：点击遮罩关闭 -->
     <div class="qrmask" v-if="qrKind" @click="qrKind = ''">
-      <div class="qrcard" @click="noop">
+      <div class="qrcard" @click="noop" :style="qrCardStyle">
         <text class="qrtitle">{{ qrTitle }}</text>
-        <image class="qrimg" :src="qrSrc"></image>
+        <image class="qrimg" v-if="qrImageSize >= 40" :src="qrSrc" :style="qrImageStyle"></image>
         <text class="qrnum">{{ qrSub }}</text>
         <text class="qrtip">{{ qrTip }}</text>
         <div class="qrdone" @click="qrKind = ''">
@@ -64,6 +71,7 @@
 <script>
 import { APP_VERSION, APP_ID } from '../../services/version.js'
 import { QQ_QR_IMAGE, GH_QR_IMAGE } from '../../services/qq-qr.js'
+import { viewportMixin, fitPanelWidth } from '../../services/viewport.js'
 
 const REPO_URL = 'https://github.com/xiroic-x/wifi-login'
 const QQ_GROUP = '1132515689'
@@ -71,6 +79,7 @@ const QQ_JOIN_URL = 'https://qm.qq.com/q/84cy1FHwX0'
 
 export default {
   name: 'about',
+  mixins: [viewportMixin],
   data() {
     return {
       version: APP_VERSION,
@@ -83,16 +92,33 @@ export default {
     }
   },
   computed: {
+    qrCardStyle() {
+      return { width: fitPanelWidth(this.vpPx(236), this.vpWidth, this.vpPx(24)) + 'px' }
+    },
+    qrImageSize() {
+      return Math.max(0, Math.min(
+        this.vpPx(140),
+        this.vpHeight - this.vpPx(110),
+        this.vpWidth - this.vpPx(64)
+      ))
+    },
+    qrImageStyle() {
+      return { width: this.qrImageSize + 'px', height: this.qrImageSize + 'px' }
+    },
     qrSrc() { return this.qrKind === 'gh' ? GH_QR_IMAGE : QQ_QR_IMAGE },
     qrTitle() { return this.qrKind === 'gh' ? '扫码打开 GitHub 仓库' : '扫码加入 WiFi-login 用户群' },
     qrSub() { return this.qrKind === 'gh' ? 'github.com/xiroic-x/wifi-login' : 'QQ 群号：1132515689' },
-    qrTip() { return this.qrKind === 'gh' ? '手机扫码打开仓库，查看源码与更新' : '用手机 QQ「扫一扫」识别二维码' },
+    qrTip() { return this.qrKind === 'gh' ? '手机扫码打开仓库，查看源码、Fork 与 Star' : '用手机 QQ「扫一扫」识别二维码' },
   },
   methods: {
-    onShow() {},
+    onShow() { this.refreshViewport() },
     onHide() {},
     onUnload() {},
     noop() {},
+    openQr(kind) {
+      this.refreshViewport()
+      this.qrKind = kind
+    },
     goBack() { this.$page.finish() },
     /* 打开仓库：优先用系统浏览器能力，没有就退化为复制/提示 */
     openRepoUnused() {
@@ -110,14 +136,14 @@ export default {
 
 <style>
 .wrapper {
-  width: 960px;
-  height: 266px;
+  width: 100%;
+  height: 100%;
   background-color: #000000;
   flex-direction: column;
 }
 .headbar {
-  width: 960px;
-  height: 44px;
+  width: 100%;
+  min-height: 44px;
   background-color: #141414;
   flex-direction: row;
   align-items: center;
@@ -141,8 +167,8 @@ export default {
 }
 .hbtn-text { font-size: 17px; color: #ffffff; }
 .aboutscroll {
-  width: 960px;
-  height: 198px;
+  width: 100%;
+  flex: 1;
   padding-left: 20px;
   padding-right: 20px;
   padding-top: 8px;
@@ -203,8 +229,8 @@ export default {
 }
 .qraction-text { font-size: 14px; color: #6ec1ff; }
 .statusbar {
-  width: 960px;
-  height: 24px;
+  width: 100%;
+  min-height: 24px;
   background-color: #141414;
   align-items: center;
   padding-left: 20px;
@@ -214,8 +240,8 @@ export default {
   position: absolute;
   left: 0px;
   top: 0px;
-  width: 960px;
-  height: 266px;
+  width: 100%;
+  height: 100%;
   background-color: rgba(0, 0, 0, 0.82);
   align-items: center;
   justify-content: center;
@@ -234,7 +260,7 @@ export default {
 .qrtitle { font-size: 15px; color: #ffffff; font-weight: bold; margin-bottom: 4px; }
 .qrimg { width: 140px; height: 140px; border-radius: 4px; }
 .qrnum { font-size: 15px; color: #6ec1ff; margin-top: 4px; }
-.qrtip { font-size: 12px; color: #9aa4b2; margin-top: 1px; }
+.qrtip { font-size: 13px; color: #9aa4b2; margin-top: 2px; }
 .qrdone {
   margin-top: 6px;
   width: 96px;

@@ -16,6 +16,11 @@
 
 </div>
 
+> [!WARNING]
+> **由于学业压力，本项目暂停开发。** 1.1.6 是 1.1.5 之后的收束版本；不再安排常规更新，也不承诺持续维护、持续适配新固件或持续响应问题反馈。应用内与官网反馈页均已停止受理问题反馈。
+>
+> 现有源码与产物按当前状态保留。欢迎 [Fork 仓库](https://github.com/xiroic-x/wifi-login/fork) 自行编译、适配和继续维护；仓库会酌情受理部分 PR，但不保证全部接受，也不承诺固定的审阅或回复时间。也欢迎基于 Fork 发起更新。若本项目对你有帮助，欢迎给仓库 [Star](https://github.com/xiroic-x/wifi-login/stargazers)。
+
 ---
 
 ## ✨ 功能
@@ -46,10 +51,7 @@
   换网络不会串用上一个网络的账号；保存后**回读校验**并写日志，密码在界面上只显示圆点掩码。
 - **功能检测页**：一眼看清**真实系统信息**（SKU / 主机名 / PCBA / 词典笔 OS / 固件编译时间 / 内核 / 架构 / 板型 / SoC，
   由原生直接读设备文件得出，不是框架自报的版本号）、固件注册了哪些 API、本应用是否兼容，并给出可留档的文本报告。
-- **问题反馈页**：顶栏「反馈」进入。用系统输入法写「问题描述」与「详细情况」（均必填），
-  可留 QQ / 邮箱方便回访；提交时**自动附上机型 SKU、词典笔系统版本、运行日志与能力报告**，
-  无需用户手工收集。勾选《用户条款》后才能提交，条款逐条列明收集与不收集的内容；
-  页面顶部固定标注网页反馈入口（设备没网时可用电脑 / 手机打开），并可一键跳到「关于」页扫码加群。
+- **问题反馈页（已停用）**：默认不编译反馈页，主页也不显示反馈入口；页面源码保留供 Fork 参考，可用构建开关恢复。原有自动附带机型、运行日志与能力报告的提交能力保留在历史版本中。
 - **数据清理页**：清理前明确告诉你**会删掉哪些东西**（全部已保存账号），二次确认才执行。
 - **旧数据自动迁移**：升级后历史位置的数据自动并入应用数据目录，迁移完成会提示一次。
 - **兼容性检测**：启动时对存储（写—读回环）/ 页面基类 / 原生扩展 / 网络逐项真实调用，
@@ -72,9 +74,8 @@
 adb push 8001865309000001.<版本>-<平台>.amr /data/local/tmp/
 adb shell "miniapp_cli install /data/local/tmp/8001865309000001.<版本>-<平台>.amr"
 
-# 启动（不带页面名默认进主页；要指定页面就写页面名，不要加 --）
+# 启动（不带页面参数；部分固件指定页面会黑屏）
 adb shell "miniapp_cli start 8001865309000001"
-adb shell "miniapp_cli start 8001865309000001 index"
 ```
 
 装好后联网即可：检测到需要认证会自动出现登录表单，填账密点「登 录」。
@@ -82,7 +83,7 @@ adb shell "miniapp_cli start 8001865309000001 index"
 `/userdisk/miniapp/data/mini_app/pkg/8001865309000001/data`），
 机器可读状态同目录下 `status.json`。
 
-> **1.2.0 起 RK 包内含新版 `libjsapi_panet.so`**（支持 POST 表单与自定义请求头）。
+> **1.1.6 的 RK 包使用兼容老 glibc 机型（含 X3S）的 universal `libjsapi_panet.so`**（支持 POST 表单、自定义请求头与文件删除）。
 > 覆盖安装同一 appid 不会重新解包 `libs/*.so`；要让包内原生插件生效，先
 > `miniapp_cli uninstall 8001865309000001` 再 install。
 > 卸载会清空应用数据（含记住的账号），卸载前可先备份 `$dataDir`。
@@ -113,9 +114,8 @@ adb shell "miniapp_cli start 8001865309000001 index"
 3. **设备管理**：认证成功后，若该网络的门户支持设备管理，会出现「设备管理」入口。
 4. **功能检测**：顶栏「检测」页可查看系统与固件能力、兼容性判定和五项自检结果，排查问题先看它。
 5. **数据清理**：设置里的空间清理入口会打开本应用的清理页，确认后清除全部已保存账号。
-6. **问题反馈**：顶栏「反馈」→ 写清现象与详细情况 → 勾选条款 → 提交，自动带上机型与日志；
-   设备没网时页面顶部给了网页反馈地址，可用电脑 / 手机提交。
-7. **用户群**：「关于」页有 QQ 群号与二维码，也可在「反馈」页点「查看群二维码」直达。
+6. **项目状态**：反馈页与主页反馈入口默认关闭，不再受理问题反馈。
+7. **用户群**：「关于」页有 QQ 群号与二维码；群聊用于交流使用经验与 Fork 后续更新，不再作为问题反馈受理渠道。
 
 运行数据都保存在应用自己的数据目录（`wifi.log`、`wifi_account.json`），可从系统「空间清理」统一清除。
 
@@ -170,8 +170,8 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 
 | 平台 | 覆盖机型 | 状态 | 产物 |
 | --- | --- | --- | --- |
-| **RK3562**（ARM / aarch64） | X 系列 | ✅ 已实测（X6PRO） | `<appid>.<版本>-rk.amr` |
-| **CVITEK**（32 位） | S 系列 / X5 系列 / A 系列 | ✅ 已实测（CVI 词典笔 / 固件 1.6.3） | `<appid>.<版本>-cvi.amr` |
+| **RK aarch64** | X6PRO；X3S / P5 为 ABI 对齐 | X6PRO ✅ 已实测；X3S / P5 待真机复测 | `<appid>.<版本>-rk.amr` |
+| **固件原生 JSAPI** | CVI S / X5 / A 系列；A6 Pro 按固件接口选择此包 | CVI ✅ 已实测；A6 Pro 待真机复测 | `<appid>.<版本>-cvi.amr` |
 
 | 能力 | RK 版 | CVI 版 |
 | --- | --- | --- |
@@ -181,7 +181,9 @@ $falcon.navTo('falcon://8001865309000001/index', { action: 'diag' })
 | 状态写盘 | `$dataDir/status.json` | 无文件模块，跳过 |
 | WiFi 名称（按网隔离） | 原生 `panet.wifiSsid()` | `$falcon.env.custom.wifiSsid`（实测可读） |
 
-**界面自适应**：视口宽度取自固件配置（不写死），容器用百分比与弹性布局并允许换行 ——
+> A6 Pro 的固件为 32 位 ARM / uClibc，不能安装携带 aarch64 `panet` 的 RK 包；其固件镜像包含与 CVI 相同的 `http` / `storage` / `resCode` 接口，应选择不含 `.so` 的 CVI 包。该结论来自静态镜像分析，不等同于 A6 Pro 真机验收。
+
+**界面自适应**：布局视口固定为 960 设计宽度，由运行时按屏幕等比缩放；尺寸工具仍读取固件与容器实测尺寸，容器用百分比与弹性布局并允许换行 ——
 横条屏（如 960×266）与竖屏全面屏（如 4.4 英寸 1210×568）都不会显示不全。
 
 CVI 版真机实测结论（固件 1.6.3 / api=1，详见 [docs/cvi-jsapi-http.md](docs/cvi-jsapi-http.md)）：
@@ -196,10 +198,22 @@ CVI 版真机实测结论（固件 1.6.3 / api=1，详见 [docs/cvi-jsapi-http.m
 
 ## 🛠 开发与测试
 
+### Fork 后自行编译
+
+欢迎 Fork 后按本页说明自行构建。若需要适配自己的固件或认证系统，请先阅读 [ADAPTER.md](ADAPTER.md)；机型差异优先用能力探测处理，界面改动需兼顾横条屏（960×266）与竖屏全面屏。
+
+- [Fork 仓库](https://github.com/xiroic-x/wifi-login/fork) · [Star 项目](https://github.com/xiroic-x/wifi-login/stargazers)
+- 机型镜像与固件版本对照见 [lbdl0030/dictpen-rootfs](https://github.com/lbdl0030/dictpen-rootfs)。
+- 仓库会酌情查看并受理部分 PR（明确的缺陷修复、适配器 / 平台实现、构建与文档改进等），但不保证全部接受，也不承诺固定审阅、合并或回复时间。
+- 欢迎基于 Fork 发起更新或向原仓库提交 PR；此类更新由贡献者自行维护，不代表原项目恢复常规发布节奏。
+
+### 本地构建
+
 - **构建走 CI**：推送 `main` 或打 `v*` 标签触发
-  [build.yml](.github/workflows/build.yml) —— 交叉编译 `native/panet`（aarch64）→
-  `pnpm -C ui package` → 产出 `-rk` / `-cvi` 两个平台的 AMR。
-  本地通常没有 aarch64 工具链，包里的 `libs/libjsapi_panet.so` 由 CI 生成。
+  [build.yml](.github/workflows/build.yml) —— 在 Ubuntu 18.04 容器中从 `native/panet/panet.cpp` 与 SDK 源码编译 universal `libjsapi_panet.so`，再执行
+  `pnpm -C ui package`，产出 `-rk` / `-cvi` 两个平台的 AMR；仓库不提交预编译 `.so`。
+  CI 强制验收 `GLIBC ≤ 2.27`、`GLIBCXX ≤ 3.4.25`，同时满足 X3S / P5（2.29 / 3.4.28）与 X6PRO（2.36 / 3.4.29）的 ABI 上限。P5 的启动黑屏仍需真机复测。
+- **反馈构建开关**：默认 `WIFI_LOGIN_FEEDBACK=0`，同时移除 `app.json` 页面注册与主页入口；设为 `1` 可恢复两者，反馈页源码始终保留。
 - **本地构建注意 Node 版本**：`aiot-vue-cli` 依赖的旧版 webpack 插件在 Node ≥ 22 上会报
   `No such module: http_parser`，请用 **Node 16/18**（CI 用 18）执行 `pnpm -C ui build`。
 - **本地测试**（`test/` 不入库）：
@@ -238,12 +252,12 @@ KV 写入带 1.5s 超时与多形态兜底，不会再卡在挂起的原生 Prom
 v1.1.3 起「无需登入」必须先通过非探测源复核（见
 [连通性判定](#-连通性判定为什么会显示无需登入)），复核不通会如实报「无网络连接」并附原因。
 若仍有异常：先点顶栏「重新检测」；仍不行请附 `$dataDir/wifi.log` 与
-`status.json` 提 Issue —— 日志里 `status=free` 会带 `confirm=` 与
+`status.json` 记录排查信息 —— 日志里 `status=free` 会带 `confirm=` 与
 `freeCount=`，能直接看出复核依据。
 
 **Q：登录不上 / 一直提示需要认证？**
 先看「功能检测」页：存储与网络自检是否通过、兼容性判定是否为「兼容」。
-再用顶栏「重新检测」手动重检；仍不行请附机型与日志提交 Issue。
+再用顶栏「重新检测」手动重检；如需继续维护，请 Fork 仓库并发起更新或 PR。
 
 **Q：装完原生扩展没生效？**
 覆盖安装不会重新解包 `libs/*.so`，先卸载再安装（见上文「安装」）。
@@ -273,8 +287,7 @@ QQ 群号：**1132515689** · [点击加入群聊【WiFi-login用户群】](http
 
 ## 🙏 致谢
 
-感谢所有提交机型信息、日志与 PR 的使用者 —— 兼容性判定、自适应与两个门户适配器，
-都是被真实机型和真实网络逼出来的。
+感谢 [POSC](https://posc.net/) 提供的平台与开发支持，以及社区中提交机型信息、日志、测试反馈与 PR 的使用者 —— 兼容性判定、自适应与两个门户适配器，都是被真实机型和真实网络逼出来的。
 
 <details>
 <summary>排障备注（截图与页面启动）</summary>
@@ -299,14 +312,12 @@ QQ 群号：**1132515689** · [点击加入群聊【WiFi-login用户群】](http
 
 ## 🤝 反馈与贡献
 
-- **提 Issue**：[Bug 反馈 / 添加认证适配器 模板](https://github.com/xiroic-x/wifi-login/issues/new/choose)
-  —— Bug 请附机型 / 版本 / 复现步骤 / 日志 `$dataDir/wifi.log` / 截图；
-  适配新认证系统请按 [ADAPTER.md](ADAPTER.md) 提取登录页与管理页源码后提交。
-- **Pull Request** 合并前提：
-  1. **不得影响 X6PRO 上已验证的现有功能** —— 这是基准机型之一；
-  2. 机型差异用能力探测做分支（`panet` 方法是否存在、屏幕尺寸、jsapi 可用性），
-     不要直接改通用逻辑；
-  3. 涉及屏幕尺寸的改动必须同时适配横条屏（960×266）与竖屏全面屏（1210×568）。
+本项目已暂停开发，**反馈页无法再受理问题反馈**；原有 Issues 与 PR 仅作历史记录保留，不承诺持续响应或维护。
+
+- **Fork 与自行编译**：欢迎 [Fork 仓库](https://github.com/xiroic-x/wifi-login/fork) 自行编译、适配和继续维护。
+- **发起更新**：欢迎基于 Fork 发起更新或向原仓库提交 PR；仓库仅会酌情受理部分 PR，不保证全部接受，也不承诺固定的审阅、合并或回复时间。
+- **Star**：若本项目对你有帮助，欢迎 [Star 仓库](https://github.com/xiroic-x/wifi-login/stargazers)，也欢迎把源码与现有版本分享给需要的用户。
+- **合并参考**：若 PR 被考虑，仍应避免影响 X6PRO 上已验证的现有功能；机型差异用能力探测分支处理，屏幕尺寸改动需兼顾横条屏（960×266）与竖屏全面屏（1210×568）。
 
 ## ⚖️ 开源许可
 
@@ -321,22 +332,11 @@ QQ 群号：**1132515689** · [点击加入群聊【WiFi-login用户群】](http
 - **MIT 目录**是面向第三方开发者的扩展点：适配新认证系统、移植新硬件平台可自由复用
   （含商用），只需保留版权声明 —— 见 [ADAPTER.md](ADAPTER.md) 与 [docs/project.md](docs/project.md)；
 - **GPLv3** 覆盖框架本体（页面 / 检测 / 存储 / UI / 构建），二次开发须以相同许可开源；
-- 第三方依赖与资源各有其自带许可，使用时请一并遵守；提交 Issue / PR 即表示同意所贡献内容
+- 第三方依赖与资源各有其自带许可，使用时请一并遵守；提交 PR 即表示同意所贡献内容
   以上述对应许可发布。
 
 ## 📚 本软件使用的项目
 
-这个软件本身用到了以下开源项目与工具，在此致谢：
-
-| 项目 | 用途 |
-| --- | --- |
-| [aiot-vue-cli](https://www.npmjs.com/package/aiot-vue-cli) | 打包成设备可安装的 `.amr`（Vue 2 单文件组件 → 小程序包） |
-| [Vue 2](https://v2.vuejs.org/) | 页面框架（设备运行时使用 Vue 2 子集） |
-| [Rollup](https://rollupjs.org/) | 模块打包（由 aiot-vue-cli 调用） |
-| [pnpm](https://pnpm.io/) | 依赖安装与工作区 |
-| [GitHub Actions](https://github.com/features/actions) | CI：交叉编译原生库、两个平台分别打包、发布产物 |
-| [crosstool-NG / GNU Toolchain](https://crosstool-ng.github.io/) | `aarch64-none-linux-gnu` 交叉编译工具链（RK 版原生库） |
-| [CMake](https://cmake.org/) | 原生库构建 |
-| [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | 开发、审查与自动化验证所用的 harness |
+- [lbdl0030/dictpen-rootfs](https://github.com/lbdl0030/dictpen-rootfs) —— 提供设备固件镜像，用于确认各机型的架构、glibc 上限与固件 JSAPI 能力。
 
 设备侧的运行时由设备固件提供（QuickJS + 厂商 JSAPI / 自研原生库），不属于本仓库依赖。

@@ -268,10 +268,30 @@ function match(ctx) {
   return Math.min(score, 100)
 }
 
+/*
+ * 特征探测: 门户 302 的 Location/snippet/参数都缺失(识别评分=0)时,
+ * 框架用它直接问服务器"你是谁"。返回 { ok, score, info }:
+ *   load_portal_conf 返回 code 0/200 且带 policy -> 确定是 Panabit (score 90)
+ *   只是连通/返回 JSON 但无 policy               -> 可能是 (score 40)
+ *   连不上/返回 HTML                              -> 0
+ * 不改外部状态: state 参数可省, 内部新建。
+ */
+async function probe(serverBase, p) {
+  if (!serverBase) return { ok: false, score: 0, info: '' }
+  var state = {}
+  var res = await loadConf(serverBase, (p || {}), state)
+  if (res.status === 'free' || res.status === 'ready' || res.status === 'other') {
+    return { ok: true, score: 90, info: 'loadConf=' + res.status + ' auth=' + (state.authType || '-') }
+  }
+  if (res.status === 'manual') return { ok: false, score: 0, info: String(res.msg || 'manual') }
+  return { ok: false, score: 0, info: 'loadConf=' + res.status + ' ' + (res.msg || '') }
+}
+
 export const panabit = {
   id: 'panabit',
   name: 'Panabit 认证',
   match: match,
+  probe: probe,
   loadConf: loadConf,
   login: login,
   queryStat: queryStat,

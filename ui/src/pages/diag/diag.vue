@@ -81,9 +81,11 @@ import { request } from '../../services/net.js'
 import { checkCompat, compatLine } from '../../services/compat.js'
 import { APP_VERSION } from '../../services/version.js'
 import { log } from '../../services/logger.js'
+import { viewportMixin } from '../../services/viewport.js'
 
 export default {
   name: 'diag',
+  mixins: [viewportMixin],
   data() {
     return {
       busy: false,
@@ -102,7 +104,10 @@ export default {
     }
   },
   methods: {
-    onShow() { this.refresh() },
+    onShow() {
+      this.refreshViewport()
+      this.refresh()
+    },
     onHide() {},
     onUnload() {},
     goBack() { this.$page.finish() },
@@ -229,14 +234,14 @@ export default {
  * 成功 #35c46b / 警示 #ffb020 / 危险 #e5484d · 宽度全部百分比 + wrap */
 .page { width: 100%; height: 100%; background-color: #0b0c0e; flex-direction: column; }
 .bar {
-  width: 100%; height: 44px; background-color: #14161a;
+  width: 100%; min-height: 44px; background-color: #14161a;
   flex-direction: row; align-items: center; justify-content: space-between;
   padding-left: 16px; padding-right: 12px; flex-wrap: wrap;
 }
 .bartitle { font-size: 22px; color: #f2f4f8; font-weight: bold; }
 .baractions { flex-direction: row; align-items: center; flex-wrap: wrap; }
 .btn {
-  height: 30px; padding-left: 14px; padding-right: 14px; border-radius: 15px;
+  height: 32px; padding-left: 14px; padding-right: 14px; border-radius: 16px;
   align-items: center; justify-content: center; margin-left: 8px;
 }
 .btn.ghost { background-color: #24272e; }
@@ -256,7 +261,7 @@ export default {
 .v { flex: 1; font-size: 13px; color: #d7dce4; }
 .apipill { margin-bottom: 5px; flex-direction: column; }
 .apiname { font-size: 14px; color: #7fb8ff; font-weight: bold; }
-.apimeta { font-size: 12px; color: #9aa4b2; }
-.mono { font-size: 12px; color: #c3cbd6; margin-bottom: 1px; }
-.hint { font-size: 12px; color: #6b7480; margin-top: 4px; }
+.apimeta { font-size: 13px; color: #9aa4b2; line-height: 18px; }
+.mono { font-size: 13px; color: #c3cbd6; margin-bottom: 2px; line-height: 18px; }
+.hint { font-size: 13px; color: #6b7480; margin-top: 4px; line-height: 18px; }
 </style>
