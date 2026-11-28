@@ -3,20 +3,6 @@
     "name": "RK aarch64",
     "native": true,
     "artifact": "rk",
-    "series": "X系列",
-    "models": [
-      "P5",
-      "P6",
-      "SpaceOne",
-      "SpaceX",
-      "SpaceX WiFi版",
-      "X3",
-      "X3S",
-      "X6",
-      "X7",
-      "X7P",
-      "X7P长续航"
-    ],
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/aarch64--glibc--stable-2018.11-1.tar.bz2",
     "toolchain_dir": "aarch64--glibc--stable-2018.11-1",
     "toolchain_gxx": "bin/aarch64-buildroot-linux-gnu-g++",
@@ -24,13 +10,9 @@
     "abi_glibcxx": "3.4.25"
   },
   "a6p": {
-    "name": "A6 Pro armv7",
+    "name": "A6 armv7",
     "native": true,
     "artifact": "a6p",
-    "series": "A系列",
-    "models": [
-      "A6 Pro"
-    ],
     "toolchain_url": "https://toolchains.bootlin.com/downloads/releases/toolchains/armv7-eabihf/tarballs/armv7-eabihf--uclibc--stable-2020.08-1.tar.bz2",
     "toolchain_dir": "armv7-eabihf--uclibc--stable-2020.08-1",
     "toolchain_gxx": "bin/arm-buildroot-linux-uclibcgnueabihf-g++",
@@ -40,34 +22,6 @@
   "cvi": {
     "name": "CVI JSAPI",
     "native": false,
-    "artifact": "cvi",
-    "groups": [
-      {
-        "series": "S系列",
-        "models": [
-          "S6",
-          "S6 Pro",
-          "S7",
-          "S7 Pro"
-        ]
-      },
-      {
-        "series": "X5系列",
-        "models": [
-          "X5",
-          "X5 Plus",
-          "X8",
-          "X8P"
-        ]
-      },
-      {
-        "series": "A系列",
-        "models": [
-          "A7",
-          "A7p",
-          "A7P"
-        ]
-      }
-    ]
+    "artifact": "cvi"
   }
 }

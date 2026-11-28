@@ -1,0 +1,20 @@
+{
+  "series": [
+    {
+      "name": "S系列",
+      "platform": "cvi"
+    },
+    {
+      "name": "X系列",
+      "platform": "rk"
+    },
+    {
+      "name": "X5系列",
+      "platform": "cvi"
+    },
+    {
+      "name": "A系列",
+      "platform": "a6p"
+    }
+  ]
+}

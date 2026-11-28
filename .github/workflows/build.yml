@@ -188,12 +188,12 @@ jobs:
           } > release-notes.md
           cat release-notes.md
 
-      # 按 cfg.json 的系列/机型展开为逐机型资产（发布页按系列分列选择）
-      - name: Expand per-model assets
-        run: python3 scripts/expand-models.py
+      # 应用市场按系列分发（S/X/X5/A），不按单一机型分发；映射见 devices/series.json
+      - name: Expand series assets
+        run: python3 scripts/expand-series.py
 
       - name: List release assets
-        run: ls -la out/ out/models/ | head -60
+        run: ls -la out/ out/series/
 
       - name: Create or update Release
         env:
@@ -203,10 +203,10 @@ jobs:
           set -euo pipefail
           ls -la out/
           if [[ "${{ steps.need.outputs.exists }}" == "true" ]]; then
-            gh release upload "$TAG" out/*.amr out/models/*.amr --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" out/series/*.amr --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
           else
-            gh release create "$TAG" out/*.amr out/models/*.amr \
+            gh release create "$TAG" out/series/*.amr \
               --repo "$GITHUB_REPOSITORY" \
               --title "$TAG" \
               --notes-file release-notes.md \

@@ -63,7 +63,7 @@
 - **前后台切换不冲突**：每次重检 `abort` 上一次在途探测；系统输入法面板引起的
   onHide/onShow 被识别抑制；定时器随页面统一释放。
 
-> 发布按「系列 → 机型」分发：Release 里既有三个平台包（`-rk` / `-a6p` / `-cvi`），也有按机型展开的资产（`X系列-X3S.amr`、`S系列-S7.amr` …）。系列与机型的映射写在 `.github/devices/cfg.json` 的 `series` / `models` / `groups`，新增机型只改这一个文件；能力对比见下文「设备兼容性与平台」。
+> 应用市场按「系列」分发，不按单一机型分发；共享同一平台的系列合并成一个包，不重复发布。Release 只提供三个包 —— `X系列.amr`（RK aarch64）、`S系列-X5系列.amr`（固件 JSAPI）、`A系列.amr`（ARMv7 / uClibc）。系列到平台的映射在 `.github/devices/series.json`，平台构建参数在 `.github/devices/cfg.json`；能力对比见下文「设备兼容性与平台」。
 
 ## 🚀 安装
 
