@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build the RK native library from source against Ubuntu 18.04 (glibc 2.27).
+# Build the RK native library from source with a Buildroot cross toolchain.
+# 目标：只依赖设备侧存在的 glibc / GLIBCXX 符号版本（上限由 --abi 环境变量指定）。
 # CI provides g++-8-aarch64-linux-gnu, libc6-dev-arm64-cross and
 # binutils-aarch64-linux-gnu. No prebuilt native library is read by this script.
 set -euo pipefail
@@ -7,7 +8,7 @@ set -euo pipefail
 # 工具链可由 CI 通过环境变量指定（toolchain 由 .github/devices/cfg.json 的 URL 下载，不进版本库）：
 #   CXX          交叉编译器（可为绝对路径）
 #   TOOL_PREFIX  同目录工具前缀，缺省由 CXX 推导
-#   ABI_GLIBC    允许的最高 GLIBC 版本（默认 2.27）
+#   ABI_GLIBC    允许的最高 GLIBC 版本（默认 2.29，X3S/P5 的设备上限）
 #   ABI_GLIBCXX  允许的最高 GLIBCXX 版本（默认 3.4.25）
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -40,10 +41,16 @@ for tool in "$CXX" "$READELF" "$NM" "$STRINGS"; do
     exit 1
   }
 done
-[[ "$("$CXX" -dumpmachine)" == "aarch64-linux-gnu" ]] || {
-  echo "error: $CXX is not an aarch64-linux-gnu compiler" >&2
-  exit 1
-}
+# 三元组随工具链而变（aarch64-linux-gnu / aarch64-buildroot-linux-gnu），
+# 只要求目标为 aarch64 且系统为 linux，避免绑死某一家的命名。
+CXX_TRIPLET="$("$CXX" -dumpmachine)"
+case "$CXX_TRIPLET" in
+  aarch64-*linux*) ;;
+  *)
+    echo "error: $CXX targets '$CXX_TRIPLET', expected an aarch64 linux compiler" >&2
+    exit 1
+    ;;
+esac
 
 [[ -f native/panet/panet.cpp ]] || {
   echo "error: native/panet/panet.cpp is missing" >&2
@@ -112,7 +119,7 @@ check_abi_ceiling() {
 }
 
 # These ceilings also explicitly reject GLIBC_2.28+ and GLIBCXX_3.4.26+.
-check_abi_ceiling GLIBC "${ABI_GLIBC:-2.27}"
+check_abi_ceiling GLIBC "${ABI_GLIBC:-2.29}"
 check_abi_ceiling GLIBCXX "${ABI_GLIBCXX:-3.4.25}"
 
 "$READELF" -d "$TMP_OUTPUT" | grep '(NEEDED)'

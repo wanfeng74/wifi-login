@@ -212,7 +212,7 @@ CVI 版真机实测结论（固件 1.6.3 / api=1，详见 [docs/cvi-jsapi-http.m
 - **构建走 CI**：推送 `main` 或打 `v*` 标签触发
   [build.yml](.github/workflows/build.yml) —— 在 Ubuntu 18.04 容器中从 `native/panet/panet.cpp` 与 SDK 源码编译 universal `libjsapi_panet.so`，再执行
   `pnpm -C ui package`，产出 `-rk` / `-cvi` 两个平台的 AMR；仓库不提交预编译 `.so`。
-  CI 强制验收 `GLIBC ≤ 2.27`、`GLIBCXX ≤ 3.4.25`，同时满足 X3S / P5（2.29 / 3.4.28）与 X6PRO（2.36 / 3.4.29）的 ABI 上限。P5 的启动黑屏仍需真机复测。
+  CI 强制验收 `GLIBC ≤ 2.29`、`GLIBCXX ≤ 3.4.25`，覆盖 X3S / P5（2.29 / 3.4.28）与 X6PRO（2.36 / 3.4.29）的 ABI 上限；工具链由 `.github/devices/cfg.json` 的 `toolchain_url` 下载，不进版本库。P5 的启动黑屏仍需真机复测。
 - **反馈构建开关**：默认 `WIFI_LOGIN_FEEDBACK=0`，同时移除 `app.json` 页面注册与主页入口；设为 `1` 可恢复两者，反馈页源码始终保留。
 - **本地构建注意 Node 版本**：`aiot-vue-cli` 依赖的旧版 webpack 插件在 Node ≥ 22 上会报
   `No such module: http_parser`，请用 **Node 16/18**（CI 用 18）执行 `pnpm -C ui build`。
