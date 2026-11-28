@@ -63,7 +63,7 @@
 - **前后台切换不冲突**：每次重检 `abort` 上一次在途探测；系统输入法面板引起的
   onHide/onShow 被识别抑制；定时器随页面统一释放。
 
-> 按机型出三个包：`-rk`（X 系列 aarch64）、`-a6p`（A6 Pro 32 位 ARM / uClibc）、`-cvi`（纯固件 JSAPI）。矩阵与工具链地址在 `.github/devices/cfg.json`，能力对比见下文「设备兼容性与平台」。
+> 发布按「系列 → 机型」分发：Release 里既有三个平台包（`-rk` / `-a6p` / `-cvi`），也有按机型展开的资产（`X系列-X3S.amr`、`S系列-S7.amr` …）。系列与机型的映射写在 `.github/devices/cfg.json` 的 `series` / `models` / `groups`，新增机型只改这一个文件；能力对比见下文「设备兼容性与平台」。
 
 ## 🚀 安装
 
