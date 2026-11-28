@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="ui/icon.png" width="120" height="120" alt="WiFi 网络认证 应用图标">
+
 # 📶 WiFi 网络认证
 
 **有道词典笔上的 WiFi 认证助手** —— 不用再跟打不开、点不动的认证网页较劲。

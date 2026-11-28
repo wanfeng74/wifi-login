@@ -9,6 +9,8 @@ dl/
 !screenshots/*.png
 # 官网静态资源里的图片 (业务图片默认不提交, 这里开例外)
 !site/assets/img/*.png
+# 应用图标随包发布, 必须入库
+!ui/icon.png
 
 out/
 # 原生库必须由 CI 从源码构建，不提交本地预编译产物
