@@ -4,6 +4,25 @@
 
 ---
 
+## [1.1.7] - 2026-12-05
+
+> Fork 版本：基于上游 1.1.6 重新移植 H3C iMC 门户适配器与 CVI 适配，未改动上游其它功能。
+
+### 新增 / 修复
+
+- 重新移植 H3C iMC 适配器（含 1.3.2–1.4.1 的全部真机修复）：
+  - 真实登录页 `/portal/templatePage/<id>/login_custom.jsp` 自动发现，解析页面隐藏域作为表单配置；
+  - `pws` 接口补 AJAX 头（`X-Requested-With` / `Accept` / `Referer` / `Accept-Language`）；
+  - 登录前 `pws?t=gvi` 取验证码：提交 `valCode=`（空）+ `valCodeD=coded`；
+  - Cookie `hello1` 使用 JS `escape()` 风格（`%uXXXX`），与网页端一致；
+  - 登录 POST 返回 base64 `pl` JSON，`errorNumber=1` 判成功；`heartBeatCyc=0` 时跳过心跳。
+- 原生 `panet`：chunked 解码兼容裸 `\n` 分帧（修复 iMC 动态页面空 body）。
+- RK 网络层：panet 返回空 body/失败时自动回退 `$falcon.jsapi.http`（curl）。
+
+### 说明
+
+- 本分支先在真机验证，通过后再推送/发布。
+
 ## [1.1.6] - 2026-11-28
 
 > **由于学业压力，本项目自 1.1.6 起暂停开发。** 1.1.6 是 1.1.5 之后的收束版本；不再安排常规更新，也不承诺持续维护、持续适配新固件或持续响应问题反馈。应用内与官网反馈页均已停止受理问题反馈。

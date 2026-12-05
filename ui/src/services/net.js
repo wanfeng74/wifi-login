@@ -11,6 +11,7 @@ import { Panet } from 'panet'
 import { createRequest, describeErr, envSsid } from './net-core.js'
 import { log } from './logger.js'
 var _toldTransport = false
+var _toldJsapi = false
 
 var _panet = null
 
@@ -81,6 +82,69 @@ export async function systemInfo() {
 export function describeTransport() {
   return client() ? 'panet (自研原生库)' : ''
 }
+
+/* ------------------------------------------------------------------ *
+ * 回退通道: $falcon.jsapi.http (固件 curl 实现)
+ * panet 在部分门户响应上只拿到空 body (chunked / keep-alive / 无 CL),
+ * 此时用 curl 通道补一次; 二者都不可用时才报错。
+ * ------------------------------------------------------------------ */
+function jsapiHttp() {
+  try {
+    var j = globalThis.$falcon && globalThis.$falcon.jsapi
+    var h = j && j.http
+    return h && typeof h.request === 'function' ? h : null
+  } catch (e) {
+    return null
+  }
+}
+
+function asHeaderArray(headers) {
+  var out = []
+  if (!headers) return out
+  for (var k in headers) {
+    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue
+    var v = headers[k]
+    if (v == null) continue
+    out.push(k + ':' + String(v).replace(/[\r\n]+/g, ' '))
+  }
+  return out
+}
+
+function parseResCode(msg) {
+  var m = /resCode\s*[:=]\s*(\d{3})/.exec(String(msg || ''))
+  return m ? parseInt(m[1], 10) : 0
+}
+
+async function jsapiRequest(ctx) {
+  var http = jsapiHttp()
+  if (!http) throw new Error('固件无 jsapi.http')
+  var opts = { url: ctx.url, method: String(ctx.method || 'GET').toUpperCase(), timeout: ctx.timeout }
+  var hs = asHeaderArray(ctx.headers)
+  if (hs.length) opts.headers = hs
+  if (ctx.body != null) {
+    opts.body = ctx.body
+    opts.data = ctx.body
+  }
+  var r = await http.request(opts)
+  if (r && r.result != null) {
+    var b = r.result
+    if (b && typeof b === 'object') {
+      var st = b.statusCode != null ? b.statusCode : b.status != null ? b.status : 200
+      var hd = b.headers || b.header || []
+      var bd = b.body != null ? b.body : b.data
+      return { statusCode: st, headers: hd, body: bd == null ? '' : bd }
+    }
+    return { statusCode: 200, headers: [], body: b }
+  }
+  if (r && r.error != null) {
+    var msg = (r.result && r.result.errorMessage) || String(r.error)
+    var code = parseResCode(msg)
+    if (code) return { statusCode: code, headers: [], body: '' }
+    throw new Error('jsapi.http: ' + msg)
+  }
+  throw new Error('jsapi.http 返回未知形态')
+}
+
 var request = createRequest(async function (ctx) {
   /* 只解前若干字节的 base64: 响应体可能很大, 全解会在 JS 主线程做 O(n) 运算 */
   var cap = ctx.maxBytes > 0 ? Math.ceil((ctx.maxBytes * 4) / 3) + 8 : 0
@@ -101,10 +165,18 @@ var request = createRequest(async function (ctx) {
     }
   }
   var body = ctx.body == null ? '' : String(ctx.body)
-  var res = null
+  var raw = null
+  var panetErr = null
   try {
-    res = await client().request(ctx.url, ctx.method, ctx.timeout, body, headerText)
+    var res = await client().request(ctx.url, ctx.method, ctx.timeout, body, headerText)
+    raw = {
+      statusCode: res && res.statusCode,
+      headers: res && res.headers,
+      body: b64ToBytes(res && typeof res.body === 'string' ? (cap > 0 ? res.body.slice(0, cap) : res.body) : ''),
+      url: res && res.url,
+    }
   } catch (e) {
+    panetErr = e
     /* 原生层抛错必须留痕: 否则上层只看到 statusCode undefined, 无法定位 */
     try {
       if (typeof log === 'function') {
@@ -113,14 +185,32 @@ var request = createRequest(async function (ctx) {
           ' body=' + body.length + 'B')
       }
     } catch (e2) {}
-    throw e
   }
-  return {
-    statusCode: res && res.statusCode,
-    headers: res && res.headers,
-    body: b64ToBytes(res && typeof res.body === 'string' ? (cap > 0 ? res.body.slice(0, cap) : res.body) : ''),
-    url: res && res.url,
+  /*
+   * panet 在部分门户响应上只拿到空 body (200/无状态码), 或者直接失败:
+   * 用固件 curl 通道 ($falcon.jsapi.http) 重试一次, 成功则采用回退结果。
+   */
+  var emptyBody = raw && (raw.statusCode === 200 || raw.statusCode === 0) && (!raw.body || raw.body.length === 0)
+  if ((panetErr || emptyBody) && jsapiHttp()) {
+    try {
+      var jr = await jsapiRequest(ctx)
+      if (jr && jr.body != null) {
+        if (!_toldJsapi) {
+          _toldJsapi = true
+          try {
+            if (typeof log === 'function') log('网络', 'panet 空响应/失败, 已回退 falcon.jsapi.http (curl)')
+          } catch (e) {}
+        }
+        return jr
+      }
+    } catch (e2) {
+      try {
+        if (typeof log === 'function') log('网络', 'jsapi.http 回退失败: ' + ((e2 && e2.message) || e2))
+      } catch (e3) {}
+    }
   }
+  if (raw) return raw
+  throw panetErr
 }, 8)
 
 export { request, describeErr }
