@@ -72,7 +72,9 @@ jobs:
           if [ "$WANT" = "all" ]; then
             MATRIX=$(jq -c "$SELECT" .github/devices/cfg.json)
           else
-            MATRIX=$(jq -c --arg k "$WANT" "$SELECT | map(select(.key == $k))" .github/devices/cfg.json)
+            # jq 程序必须用【单引号】: 双引号下的 \$k 会被 bash 展开,
+            # 在 set -u 下直接报 "k: unbound variable" —— 只要指定具体机型就一定失败。
+            MATRIX=$(jq -c --arg k "$WANT" "$SELECT"' | map(select(.key == $k))' .github/devices/cfg.json)
           fi
           [ "$MATRIX" != "[]" ] || { echo "unknown device: $WANT"; exit 1; }
           echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
