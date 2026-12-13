@@ -264,6 +264,84 @@ await test('a save fails when the authority keeps a stale value and the copy can
   assert.equal(ok, false, '两条路径都没能落下新内容时必须如实报告失败')
 })
 
+/*
+ * CodeRabbit 复审指出的残留风险: 键值写成功、文件写入与删除都失败时,
+ * 文件里留着旧密码; 之后若键值不可用, 旧密码会复活。
+ * 解法不是"两条都成功才算成功"(真机会假失败), 而是用自增 rev 让
+ * 【真正写得更新的一侧】获胜 —— 与它来自哪条路径无关。
+ */
+await test('a newer write on the authority wins over an older platform copy after restart', async () => {
+  const storage = makeFirmwareStorage()
+  /* 文件里是旧账号(rev 1); 文件写/删都不行 */
+  const stale = JSON.stringify({
+    version: 2, rev: 1,
+    accounts: { OldNet: { username: 'olduser', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  })
+  const store = await freshStore({
+    native: { readFile: async () => stale, writeFile: async () => { throw new Error('EACCES') }, removeFile: async () => { throw new Error('EACCES') } },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'fresh', password: 'freshpw', remember: true }, 'NewNet')
+  assert.equal(ok, true, '权威源写成功即为成功')
+  const kvText = storage.values.get('wifi_account')
+  assert.ok(kvText && JSON.parse(kvText).rev === 2, '权威源必须带着更大的 rev')
+
+  /* 重启: 键值 rev 2(新) 与文件 rev 1(旧, 写不进去也删不掉) 并存。
+     旧文件绝不能因为"写不进去"而在下一次读取时复活。 */
+  const rebooted = await freshStore({
+    native: { readFile: async () => stale },
+    firmwareStorage: storage,
+  })
+  const acc = await rebooted.loadAccount('NewNet')
+  assert.ok(acc, '应读回新账号')
+  assert.equal(acc.username, 'fresh', 'rev 更大的权威值必须获胜')
+  assert.equal(acc.password, 'freshpw')
+})
+
+await test('a newer write on the copy wins over an older authority value', async () => {
+  const values = new Map()
+  /* 键值里是旧账号(rev 5), 且键值写不进去 */
+  values.set('wifi_account', JSON.stringify({
+    version: 2, rev: 5,
+    accounts: { OldNet: { username: 'oldkv', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  }))
+  const storage = makeReadOnlyStorage(values)
+  /* 文件里是同样旧的 rev 5, 但本次会写入 rev 6 */
+  const oldFile = JSON.stringify({ version: 2, rev: 5, accounts: {}, ssid: '', serverBase: '' })
+  let written = oldFile
+  const store = await freshStore({
+    native: { readFile: async () => written, writeFile: async (p, text) => { written = text } },
+    firmwareStorage: storage,
+  })
+  await store.saveAccount({ username: 'newer', password: 'newerpw', remember: true }, 'NewNet')
+
+  /* 重启: 键值 rev 5(旧) 与文件 rev 6(新) 并存, 必须读到新的 */
+  const rebooted = await freshStore({ native: { readFile: async () => written }, firmwareStorage: storage })
+  const acc = await rebooted.loadAccount('NewNet')
+  assert.ok(acc, '应读回新账号')
+  assert.equal(acc.username, 'newer', 'rev 更大的副本必须获胜, 不能被陈旧键值挡住')
+})
+
+await test('an unreadable authority is not treated as clean', async () => {
+  const values = new Map()
+  values.set('wifi_account', JSON.stringify({ version: 2, rev: 1, accounts: {}, ssid: '', serverBase: '' }))
+  /* 读会抛错(未知状态), 删除也失败 */
+  const storage = {
+    values,
+    getStorage() { throw new Error('EIO') },
+    setStorage() { throw new Error('EROFS') },
+    removeStorage() { throw new Error('EROFS') },
+  }
+  const store = await freshStore({
+    native: { writeFile: async () => {}, removeFile: async () => {} },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'u5', password: 'p5', remember: true }, 'TestNet')
+  assert.equal(ok, false, '无法确认陈旧值已清除时, 不能声称保存成功')
+})
+
 await test('when the authority has data, it wins over the platform copy', async () => {
   const storage = makeFirmwareStorage()
   storage.values.set('wifi_account', JSON.stringify({

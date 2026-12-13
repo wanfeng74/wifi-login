@@ -52,6 +52,9 @@ export function createStore(io) {
   function normalize(d) {
     var out = defaults()
     if (!d || typeof d !== 'object') return out
+    /* rev: 每次写入自增。双写时两侧可能只有一侧落盘, 读取取 rev 更大的一份,
+     * 旧值就不会在另一侧"复活"。 */
+    out.rev = Number(d.rev) > 0 ? Math.floor(Number(d.rev)) : 0
     out.serverBase = typeof d.serverBase === 'string' ? d.serverBase : ''
     out.ssid = normalizeSsid(d.ssid)
     if (d.version === 2 && d.accounts && typeof d.accounts === 'object') {
@@ -222,25 +225,53 @@ export function createStore(io) {
   }
   async function read() {
     if (_memory) return _memory
-    var d = null
+    /*
+     * 两侧都读, 取 rev 更大的那一份。
+     * 双写时总有可能只有一侧落盘(键值空壳/文件只读), 只认固定的一侧就会出现
+     * "另一侧的旧密码日后复活"。用自增 rev 比较, 谁真正写得更新就用谁,
+     * 与哪条路径无关; rev 相同(同一次成功双写)时优先固件键值。
+     */
+    var docs = []
+    var kv = null
     try {
-      var kv = await kvRead(KV_KEY)
-      var raw = kv.ok ? kv.value : ''
-      /* 固件键值里没有(或为空)时, 一定要看平台文件: 旧版本可能只写进去了文件,
-       * 或者键值被清空而文件还在。不加这一步, 真实账号会被永久挡住。 */
-      if (!raw) {
-        try { raw = await io.read() } catch (e1) { raw = '' }
-      }
-      if (raw) d = JSON.parse(raw)
-    } catch (e) {
-      d = null
+      kv = await kvRead(KV_KEY)
+    } catch (e0) {
+      kv = null
     }
-    _memory = normalize(d)
+    if (kv && kv.ok && kv.value) {
+      try {
+        docs.push(JSON.parse(kv.value))
+      } catch (e1) {}
+    }
+    var fileText = ''
+    try {
+      fileText = await io.read()
+    } catch (e2) {
+      fileText = ''
+    }
+    if (fileText) {
+      try {
+        docs.push(JSON.parse(fileText))
+      } catch (e3) {}
+    }
+    var best = null
+    for (var i = 0; i < docs.length; i++) {
+      var doc = docs[i]
+      if (!doc || typeof doc !== 'object') continue
+      if (!best || (Number(doc.rev) || 0) > (Number(best.rev) || 0)) best = doc
+    }
+    _memory = normalize(best)
     return _memory
   }
 
   async function write() {
-    var data = { version: SCHEMA_VERSION, accounts: {}, ssid: _memory.ssid, serverBase: _memory.serverBase }
+    var data = {
+      version: SCHEMA_VERSION,
+      rev: (Number(_memory.rev) || 0) + 1,
+      accounts: {},
+      ssid: _memory.ssid,
+      serverBase: _memory.serverBase,
+    }
     for (var k in _memory.accounts) {
       if (!Object.prototype.hasOwnProperty.call(_memory.accounts, k)) continue
       data.accounts[k] = encodeSlot(_memory.accounts[k])
@@ -279,14 +310,16 @@ export function createStore(io) {
        * 只有权威源里【确实还留着陈旧内容】时才必须清掉它 ——
        * 权威源本来就读不到东西(空壳/不可用)时它挡不住读取, 文件副本直接生效。
        */
-      var stale = false
+      /* 只有"确认读不到键值"才算没有陈旧值。读失败/超时是【未知】,
+       * 不能当成干净 —— 键值随后恢复就会把旧值交出来。 */
+      var kvState = 'unknown'
       try {
         var back = await kvRead(KV_KEY)
-        stale = back.ok === true
+        kvState = back.ok === true ? 'stale' : 'clean'
       } catch (e3) {
-        stale = false
+        kvState = 'unknown'
       }
-      if (!stale) return true
+      if (kvState === 'clean') return true
       var cleared = false
       try {
         cleared = await kvRemove(KV_KEY)
