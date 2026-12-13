@@ -94,7 +94,7 @@ await test('a successful save reaches the firmware key/value authority', async (
 await test('the platform copy is updated too, so both sides agree after a save', async () => {
   const storage = makeFirmwareStorage()
   let written = null
-  const native = makeNative({ writeFile: async (p, text) => { written = text } })
+  const native = makeNative({ writeFile: async (p, text) => { if (String(p).endsWith('wifi_account.json')) written = text } })
   const store = await freshStore({ native, firmwareStorage: storage })
   await store.saveAccount({ username: 'u', password: 'p', remember: true }, 'TestNet')
   assert.ok(written, 'the platform copy must be written as well')
@@ -194,7 +194,7 @@ await test('a write that the firmware silently drops falls back to the platform 
   /* 固件键值彻底不可写(setStorage 也不存) */
   storage.setStorage = function () {}
   let written = null
-  const native = makeNative({ writeFile: async (p, text) => { written = text } })
+  const native = makeNative({ writeFile: async (p, text) => { if (String(p).endsWith('wifi_account.json')) written = text } })
   const store = await freshStore({ native, firmwareStorage: storage })
   const ok = await store.saveAccount({ username: 'u9', password: 'p9', remember: true }, 'TestNet')
   assert.equal(ok, true, '固件键值写不进去时, 平台文件成功也算保存成功')
@@ -242,7 +242,7 @@ await test('a stale authority value cannot mask a freshly written platform copy'
   const storage = makeReadOnlyStorage(values)
   let written = null
   const store = await freshStore({
-    native: { writeFile: async (p, text) => { written = text } },
+    native: { writeFile: async (p, text) => { if (String(p).endsWith('wifi_account.json')) written = text } },
     firmwareStorage: storage,
   })
   const ok = await store.saveAccount({ username: 'brand-new', password: 'newpw', remember: true }, 'NewNet')
@@ -312,7 +312,7 @@ await test('a newer write on the copy wins over an older authority value', async
   const oldFile = JSON.stringify({ version: 2, rev: 5, accounts: {}, ssid: '', serverBase: '' })
   let written = oldFile
   const store = await freshStore({
-    native: { readFile: async () => written, writeFile: async (p, text) => { written = text } },
+    native: { readFile: async () => written, writeFile: async (p, text) => { if (String(p).endsWith('wifi_account.json')) written = text } },
     firmwareStorage: storage,
   })
   await store.saveAccount({ username: 'newer', password: 'newerpw', remember: true }, 'NewNet')
@@ -340,6 +340,65 @@ await test('an unreadable authority is not treated as clean', async () => {
   })
   const ok = await store.saveAccount({ username: 'u5', password: 'p5', remember: true }, 'TestNet')
   assert.equal(ok, false, '无法确认陈旧值已清除时, 不能声称保存成功')
+})
+
+/*
+ * CodeRabbit 第三轮指出的场景: 键值 rev=2、旧文件 rev=1, 之后键值【整个不可用】。
+ * 只比较可读副本的话, 读取只能看到旧文件, 旧密码就会复活。
+ * 解法: 每次写成功后记下"已知最新 rev"水位; 比水位更旧的副本一律当陈旧丢弃。
+ */
+await test('a stale platform copy is rejected by the version watermark after the authority disappears', async () => {
+  const files = new Map()
+  const staleFile = JSON.stringify({
+    version: 2, rev: 1,
+    accounts: { OldNet: { username: 'olduser', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  })
+  files.set('/data/app/wifi_account.json', staleFile)
+  const storage = makeFirmwareStorage()
+  const native = {
+    readFile: async (p) => {
+      if (!files.has(p)) throw new Error('missing')
+      return files.get(p)
+    },
+    writeFile: async (p, text) => { files.set(p, text) },
+    removeFile: async (p) => { files.delete(p) },
+  }
+  /* 本次只写得进键值(rev 2), 文件写/删都失败 -> 文件仍是 rev 1 */
+  native.writeFile = async (p, text) => {
+    if (String(p).endsWith('wifi_account.json')) throw new Error('EACCES')
+    files.set(p, text)
+  }
+  const store = await freshStore({ native, firmwareStorage: storage })
+  const ok = await store.saveAccount({ username: 'fresh', password: 'freshpw', remember: true }, 'NewNet')
+  assert.equal(ok, true)
+  assert.ok(files.get('/data/app/account_rev.json'), '写成功后必须记下版本水位')
+
+  /* 键值此后彻底不可用: 只剩 rev 1 的旧文件 */
+  const rebooted = await freshStore({ native, firmwareStorage: null })
+  const acc = await rebooted.loadAccount('NewNet')
+  assert.equal(acc.username, '', '比水位更旧的副本必须被拒绝, 旧密码不能复活')
+  const stale = await rebooted.loadAccount('OldNet')
+  assert.equal(stale.username, '', '旧文件里的旧账号同样不能复活')
+})
+
+await test('revision keeps increasing across consecutive writes in one session', async () => {
+  const storage = makeFirmwareStorage()
+  const fileTexts = []
+  const store = await freshStore({
+    native: {
+      writeFile: async (p, text) => { if (String(p).endsWith('wifi_account.json')) fileTexts.push(text) },
+    },
+    firmwareStorage: storage,
+  })
+  await store.saveAccount({ username: 'a', password: 'p1', remember: true }, 'NetA')
+  await store.saveAccount({ username: 'b', password: 'p2', remember: true }, 'NetB')
+  await store.clearAccount('NetA')
+  const revs = fileTexts.map((t) => JSON.parse(t).rev)
+  assert.equal(revs.length, 3, '应写入三次')
+  assert.equal(revs[0], 1)
+  assert.equal(revs[1], 2, '同一会话第二次写入必须递增')
+  assert.equal(revs[2], 3, '清除同样要递增')
 })
 
 await test('when the authority has data, it wins over the platform copy', async () => {

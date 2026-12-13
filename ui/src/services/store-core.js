@@ -254,11 +254,24 @@ export function createStore(io) {
         docs.push(JSON.parse(fileText))
       } catch (e3) {}
     }
+    /*
+     * 版本水位: 每次写成功后都会记下"已知最新 rev"。读取时凡是 rev 比水位更旧的
+     * 副本一律视为【陈旧副本】丢弃 —— 这样即使某一侧后来整个消失(键值不可用),
+     * 剩下那份旧文件也不会被当成有效数据把旧密码交出来。
+     */
+    var markRev = 0
+    try {
+      if (io.readKey) markRev = Number(await io.readKey('account_rev')) || 0
+    } catch (e4) {
+      markRev = 0
+    }
     var best = null
     for (var i = 0; i < docs.length; i++) {
       var doc = docs[i]
       if (!doc || typeof doc !== 'object') continue
-      if (!best || (Number(doc.rev) || 0) > (Number(best.rev) || 0)) best = doc
+      var docRev = Number(doc.rev) || 0
+      if (markRev > 0 && docRev < markRev) continue
+      if (!best || docRev > (Number(best.rev) || 0)) best = doc
     }
     _memory = normalize(best)
     return _memory
@@ -276,6 +289,9 @@ export function createStore(io) {
       if (!Object.prototype.hasOwnProperty.call(_memory.accounts, k)) continue
       data.accounts[k] = encodeSlot(_memory.accounts[k])
     }
+    /* 会话内必须单调: 不写回 _memory 的话, 同一会话里连续两次写入会得到相同的 rev,
+     * 平局规则就可能把上一次的内容当成"同样新"而选中旧的。 */
+    _memory.rev = data.rev
     var text = JSON.stringify(data)
     /*
      * 权威源与副本:
@@ -304,7 +320,10 @@ export function createStore(io) {
      * 旧账号/旧密码, 本次保存等于白做。所以这种情况必须先把陈旧键值清掉,
      * 让读取回退到刚写好的文件; 清不掉就如实返回失败。
      */
-    if (kvOk) return true
+    if (kvOk) {
+      await markRevision(data.rev)
+      return true
+    }
     if (ioOk) {
       /*
        * 只有权威源里【确实还留着陈旧内容】时才必须清掉它 ——
@@ -319,16 +338,30 @@ export function createStore(io) {
       } catch (e3) {
         kvState = 'unknown'
       }
-      if (kvState === 'clean') return true
+      if (kvState === 'clean') {
+        await markRevision(data.rev)
+        return true
+      }
       var cleared = false
       try {
         cleared = await kvRemove(KV_KEY)
       } catch (e4) {
         cleared = false
       }
+      if (cleared) await markRevision(data.rev)
       return cleared
     }
     return false
+  }
+
+  /*
+   * 记录"已知最新版本"。只在【这次写入确实成功】时调用 ——
+   * 若在完全失败时也记, 水位会跑到所有副本前面, 反而让真实数据被当成陈旧丢弃。
+   */
+  async function markRevision(rev) {
+    try {
+      if (io.writeKey) await io.writeKey('account_rev', String(rev))
+    } catch (e) {}
   }
 
   /*
