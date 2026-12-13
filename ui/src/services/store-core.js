@@ -137,6 +137,28 @@ export function createStore(io) {
   }
 
   /*
+   * 删除固件键值。用于"键值写失败但文件写成功"时清理陈旧的旧值 ——
+   * 不清理的话, read() 优先读到键值里的上一次内容, 本次保存等于白做。
+   */
+  async function kvRemove(key) {
+    var s = falconStorage()
+    if (!s) return true /* 没有键值后端, 谈不上陈旧值 */
+    var attempts = []
+    if (typeof s.removeStorage === 'function') attempts.push(function () { return s.removeStorage(key) })
+    if (typeof s.removeItem === 'function') attempts.push(function () { return s.removeItem(key) })
+    if (typeof s.remove === 'function') attempts.push(function () { return s.remove(key) })
+    if (!attempts.length) return false /* 后端在但删不掉, 无法保证 */
+    for (var i = 0; i < attempts.length; i++) {
+      var r = await kvTimeout(attempts[i](), 1500)
+      if (r === '__TIMEOUT__') continue
+      if (r && r.__error__) continue
+      var back = await kvRead(key)
+      if (!back.ok) return true /* 回读为空 = 确实清掉了 */
+    }
+    return false
+  }
+
+  /*
    * 读取固件键值。顺序按官方文档 storage-kv.md 的签名优先:
    *   getStorage(key) 是文档接口; getItem/getValue 只在个别固件上存在。
    * 注意: 键"存在但值为空串"不算读到数据 —— 此时要返回 ok:false,
@@ -231,7 +253,8 @@ export function createStore(io) {
      * 两条路径都写, 而不是"谁先成功就只写谁" —— 只写一条的话, 另一条里会留着
      * 上一次的旧内容。清除账号时就是这样: 键值侧写成功了, 文件侧仍留着旧密码,
      * 一旦之后固件键值不可用(换机型/降级), 读文件就会把旧密码读回来。
-     * 所以这里两边都写, 权威源写成功即算成功, 副本写失败不掩盖权威源的成功。
+     * 所以这里两边都写。成功判定见下面 return 处: 权威源成功即成功;
+     * 权威源失败而副本成功时, 必须先清掉权威源里的陈旧值, 否则重启会读回旧内容。
      */
     var kvOk = false
     try {
@@ -243,7 +266,36 @@ export function createStore(io) {
     } catch (e2) {
       ioOk = false
     }
-    return kvOk || ioOk
+    /*
+     * 成功判定 = 至少有一条存储路径【这次写成功, 且读的时候会读到这份新内容】。
+     * 不是简单的"任一成功": 键值写失败时, 键值里还留着上一次的值,
+     * 而 read() 优先读键值 —— 若 file 写成功就直接返回成功, 重启后读回的是
+     * 旧账号/旧密码, 本次保存等于白做。所以这种情况必须先把陈旧键值清掉,
+     * 让读取回退到刚写好的文件; 清不掉就如实返回失败。
+     */
+    if (kvOk) return true
+    if (ioOk) {
+      /*
+       * 只有权威源里【确实还留着陈旧内容】时才必须清掉它 ——
+       * 权威源本来就读不到东西(空壳/不可用)时它挡不住读取, 文件副本直接生效。
+       */
+      var stale = false
+      try {
+        var back = await kvRead(KV_KEY)
+        stale = back.ok === true
+      } catch (e3) {
+        stale = false
+      }
+      if (!stale) return true
+      var cleared = false
+      try {
+        cleared = await kvRemove(KV_KEY)
+      } catch (e4) {
+        cleared = false
+      }
+      return cleared
+    }
+    return false
   }
 
   /*

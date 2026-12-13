@@ -216,6 +216,54 @@ await test('an empty firmware value does not mask the platform file', async () =
   assert.equal(acc.username, 'real')
 })
 
+/*
+ * CodeRabbit 复审指出的真缺陷: write() 先写固件键值、再写平台文件。
+ * 若键值写失败而文件写成功, 键值里仍留着【上一次】的旧密码, 而 read() 优先读键值 ——
+ * 重启后读回旧密码, 本次保存等于白做。
+ */
+/* 键值可读、可删, 但写入一定失败 —— 用来模拟"权威源写不进去"的机型 */
+function makeReadOnlyStorage(values, removeStorage) {
+  return {
+    values,
+    getStorage(k) { return values.get(k) },
+    setStorage() { throw new Error('EROFS') },
+    removeStorage: removeStorage || function (k) { values.delete(k) },
+  }
+}
+
+await test('a stale authority value cannot mask a freshly written platform copy', async () => {
+  const values = new Map()
+  /* 键值里是旧账号; 键值写不进去 */
+  values.set('wifi_account', JSON.stringify({
+    version: 2,
+    accounts: { KVNet: { username: 'oldkv', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'KVNet', serverBase: '',
+  }))
+  const storage = makeReadOnlyStorage(values)
+  let written = null
+  const store = await freshStore({
+    native: { writeFile: async (p, text) => { written = text } },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'brand-new', password: 'newpw', remember: true }, 'NewNet')
+  assert.equal(ok, true, '文件副本写成功且陈旧键值已清掉, 应报告成功')
+  assert.ok(written && written.indexOf('brand-new') >= 0, '新账号必须落到平台文件')
+  assert.equal(storage.values.has('wifi_account'), false, '陈旧键值必须被清掉')
+})
+
+await test('a save fails when the authority keeps a stale value and the copy cannot be written', async () => {
+  const values = new Map()
+  values.set('wifi_account', JSON.stringify({ version: 2, accounts: {}, ssid: '', serverBase: '' }))
+  /* 后端存在但拒绝删除 */
+  const storage = makeReadOnlyStorage(values, function () { throw new Error('EROFS') })
+  const store = await freshStore({
+    native: { writeFile: async () => { throw new Error('EACCES') }, removeFile: async () => { throw new Error('EACCES') } },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'u3', password: 'p3', remember: true }, 'TestNet')
+  assert.equal(ok, false, '两条路径都没能落下新内容时必须如实报告失败')
+})
+
 await test('when the authority has data, it wins over the platform copy', async () => {
   const storage = makeFirmwareStorage()
   storage.values.set('wifi_account', JSON.stringify({
