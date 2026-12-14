@@ -110,22 +110,77 @@ function asHeaderArray(headers) {
   return out
 }
 
+/* 头部对象 (RK 固件 HttpApiExtension::request 要的是对象 header, 不是数组) */
+function headerObject(headers) {
+  var out = {}
+  if (!headers) return out
+  for (var k in headers) {
+    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue
+    var v = headers[k]
+    if (v == null) continue
+    out[k] = String(v).replace(/[\r\n]+/g, ' ')
+  }
+  return out
+}
+
+/*
+ * 表单串 -> 对象 (值保持已编码形态): RK 固件把 data 对象的 k=v 原样拼接成
+ * application/x-www-form-urlencoded, 不会再转义, 所以不能先解码。
+ */
+function formDataOf(body) {
+  var s = String(body == null ? '' : body)
+  if (!s) return null
+  var out = {}
+  var any = false
+  var parts = s.split('&')
+  for (var i = 0; i < parts.length; i++) {
+    var part = parts[i]
+    if (!part) continue
+    var eq = part.indexOf('=')
+    out[eq >= 0 ? part.slice(0, eq) : part] = eq >= 0 ? part.slice(eq + 1) : ''
+    any = true
+  }
+  return any ? out : null
+}
+
 function parseResCode(msg) {
   var m = /resCode\s*[:=]\s*(\d{3})/.exec(String(msg || ''))
   return m ? parseInt(m[1], 10) : 0
 }
 
+/*
+ * 固件 $falcon.jsapi.http (curl) 通道。
+ * 真机实测 (RK 4.34.0 / libfalcon HttpApiExtension):
+ *   - GET:  { url, method:'GET', header:{ 'User-Agent': ... } } -> { result: "<body>" }
+ *   - POST: { url, method:'POST', header:{...}, data:{ k:'v', ... } }
+ *     只认 header(对象) 与 data(对象, 字符串值); 数组 headers / body 字符串会被忽略,
+ *     导致请求头全丢、POST body 为空 (学校门户因此返回空/短响应)。
+ *   - 204/无 body: { error:3, result:{ errorMessage:'... resCode:204' } } -> 先判 error 再判 result。
+ * CVI 固件是 headers:['K: v'] 风格; 这里两种字段都带, 各固件只读自己认的。
+ */
 async function jsapiRequest(ctx) {
   var http = jsapiHttp()
   if (!http) throw new Error('固件无 jsapi.http')
-  var opts = { url: ctx.url, method: String(ctx.method || 'GET').toUpperCase(), timeout: ctx.timeout }
+  var method = String(ctx.method || 'GET').toUpperCase()
+  var opts = { url: ctx.url, method: method, timeout: ctx.timeout }
   var hs = asHeaderArray(ctx.headers)
-  if (hs.length) opts.headers = hs
-  if (ctx.body != null) {
-    opts.body = ctx.body
-    opts.data = ctx.body
+  var ho = headerObject(ctx.headers)
+  if (hs.length) {
+    opts.headers = hs
+    opts.header = ho
+  }
+  if (ctx.body != null && String(ctx.body).length) {
+    opts.body = String(ctx.body)
+    var fd = formDataOf(ctx.body)
+    if (fd) opts.data = fd
   }
   var r = await http.request(opts)
+  if (r && r.error != null) {
+    var msg = (r.result && r.result.errorMessage) || String(r.error)
+    var code = parseResCode(msg)
+    if (code) return { statusCode: code, headers: [], body: '' }
+    throw new Error('jsapi.http: ' + msg)
+  }
   if (r && r.result != null) {
     var b = r.result
     if (b && typeof b === 'object') {
@@ -135,12 +190,6 @@ async function jsapiRequest(ctx) {
       return { statusCode: st, headers: hd, body: bd == null ? '' : bd }
     }
     return { statusCode: 200, headers: [], body: b }
-  }
-  if (r && r.error != null) {
-    var msg = (r.result && r.result.errorMessage) || String(r.error)
-    var code = parseResCode(msg)
-    if (code) return { statusCode: code, headers: [], body: '' }
-    throw new Error('jsapi.http: ' + msg)
   }
   throw new Error('jsapi.http 返回未知形态')
 }

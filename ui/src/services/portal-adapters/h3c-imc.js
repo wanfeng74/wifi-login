@@ -569,6 +569,24 @@ async function send(opts) {
   }
 }
 
+/* 诊断: 短/空/异常响应时打出关键响应头与正文 hex, 便于区分「服务器回空」「压缩没解开」「编码不对」 */
+function diagResp(tag, res) {
+  if (!res) return
+  var h = res.headers || {}
+  var keys = ['content-type', 'content-length', 'content-encoding', 'transfer-encoding', 'location', 'server', 'set-cookie']
+  var hs = []
+  for (var i = 0; i < keys.length; i++) {
+    var v = h[keys[i]]
+    if (v != null && v !== '') hs.push(keys[i] + '=' + String(v).replace(/[\r\n]+/g, ' ').slice(0, 90))
+  }
+  var t = String(res.text || '')
+  var hex = ''
+  if (t.length <= 40) {
+    for (var j = 0; j < t.length; j++) hex += ('0' + (t.charCodeAt(j) & 0xff).toString(16)).slice(-2)
+  }
+  diag(tag + ' status=' + (res.statusCode || 0) + ' len=' + t.length + ' hdr=[' + hs.join('; ') + ']' + (hex ? ' hex=' + hex : ''))
+}
+
 /* 从页面 HTML 提取 <input name=... value=...> 表单字段 (iMC 登录页把配置放在隐藏域里) */
 function parsePageFields(html) {
   var out = {}
@@ -632,6 +650,7 @@ async function fetchPortalPage(serverBase, p, state) {
     /* 302 到模板页 (Location) 也算线索 */
     var tpl = templatePathOf(text) || templatePathOf((res.headers && res.headers.location) || '')
     diag('取门户页 变体=' + v.mode + ' status=' + (res.statusCode || 0) + ' len=' + text.length + ' tpl=' + (tpl ? '有' : '-'))
+    if (text.length < 32) diagResp('门户页短响应', res)
     if (!chosen) chosen = { mode: v.mode, url: v.url, res: res, page: text }
     if (text.length >= 32 || tpl) {
       chosen = { mode: v.mode, url: v.url, res: res, page: text }
@@ -658,6 +677,7 @@ async function fetchPortalPage(serverBase, p, state) {
       diag('取登录页成功 len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
     } else {
       diag('取登录页失败 url=' + tplUrl + ' status=' + ((tres && tres.statusCode) || 0) + ' len=' + ((tres && tres.text) || '').length)
+      diagResp('登录页异常响应', tres)
     }
   }
 
@@ -881,6 +901,7 @@ async function fetchGvi(serverBase, state) {
   var json = decodePayload(res.text)
   if (!json) {
     diag('gvi 解码失败 len=' + String(res.text || '').length + ' text=' + String(res.text || '').slice(0, 120))
+    diagResp('gvi 异常响应', res)
     return null
   }
   diag('gvi codeT=' + (json.codeT || '-') + ' vCode=' + (json.vCode || '-') + ' coded=' + (json.coded ? '有' : '无'))
@@ -933,6 +954,7 @@ async function login(serverBase, o) {
       return { netFail: true, res: res }
     }
     var json = decodePayload(res.text)
+    if (!json) diagResp('登录异常响应', res)
     diag(
       '登录返回 status=' + (res.statusCode || 0) +
         (json

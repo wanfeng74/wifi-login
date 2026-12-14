@@ -352,6 +352,8 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
     // 解析调用方自定义头 (JS 侧以 "\r\n"/"\n" 分隔); Host/Content-Length/Connection 由本层管理
     std::vector<std::string> extraHeaders;
     bool hasContentType = false;
+    bool hasUserAgent = false;
+    bool hasAccept = false;
     if (!headerText.empty()) {
         size_t pos = 0;
         while (pos < headerText.size() && extraHeaders.size() < 32) {
@@ -368,6 +370,9 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
             // 由本层决定: 不发压缩协商, 不接收 chunked 请求体 (响应侧照常解析 chunked)
             if (key == "transfer-encoding" || key == "accept-encoding") continue;
             if (key == "content-type") hasContentType = true;
+            // 调用方显式给了 UA/Accept 时不再追加默认值, 避免同头重复 (部分门户/网关会因此回空页)
+            if (key == "user-agent") hasUserAgent = true;
+            if (key == "accept") hasAccept = true;
             extraHeaders.push_back(line);
         }
     }
@@ -375,8 +380,8 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
     std::string req;
     req += (isPost ? "POST " : "GET ") + u.path + " HTTP/1.1\r\n";
     req += "Host: " + u.host + (u.port == "80" ? "" : ":" + u.port) + "\r\n";
-    req += std::string("User-Agent: ") + kUserAgent + "\r\n";
-    req += "Accept: */*\r\n";
+    if (!hasUserAgent) req += std::string("User-Agent: ") + kUserAgent + "\r\n";
+    if (!hasAccept) req += "Accept: */*\r\n";
     for (size_t i = 0; i < extraHeaders.size(); i++) req += extraHeaders[i] + "\r\n";
     if (isPost) {
         // 网页端为表单编码; 参数同时放在 query 与 body 中, 旧版 .so (只发 query) 也能识别
