@@ -252,6 +252,26 @@ await test('POST 原生返回 200 空 body 时【不重放】固件通道', asyn
   assert.match(r.stdout, /ok/)
 })
 
+await test('panet 空响应回退成功后, 后续请求(含 POST)直接走固件通道', async () => {
+  const r = await runNet(`
+    let nativeCalls = 0
+    let fwCalls = 0
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; return { result: 'fw-body' } } } } }
+    globalThis.Panet = function () {
+      this.request = async () => { nativeCalls++; return { statusCode: 200, headers: [], body: '' } }
+    }
+    const { request } = await import('${NET_URL}')
+    const r1 = await request({ url: 'http://portal.test/', method: 'GET', timeout: 5 })
+    const r2 = await request({ url: 'http://portal.test/login', method: 'POST', timeout: 5, body: 'userPwd=x' })
+    if (nativeCalls !== 1) { console.error('原生调用次数=' + nativeCalls + ' (应为 1)'); process.exit(1) }
+    if (fwCalls !== 2) { console.error('固件调用次数=' + fwCalls + ' (应为 2)'); process.exit(1) }
+    if (r1.text !== 'fw-body' || r2.text !== 'fw-body') { console.error('body=' + JSON.stringify([r1.text, r2.text])); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
 /* ---- 汇总 ---- */
 
 console.log('')

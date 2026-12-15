@@ -17,6 +17,8 @@ import { getPanet, backendState } from './platform/panet-native.js'
 import { fwRequest, httpModule, normalizeFirmwareRaw } from './platform/fw-http.js'
 import { log } from './logger.js'
 var _toldTransport = false
+/* panet 一旦出现异常/空响应, 本次运行后续请求直接走固件通道: 既避免每请求重试, 也保证登录 POST 不会被迫重放 */
+var _fwOnly = false
 
 /* base64 -> bytes; 预建 128 项查表, 大响应体下比 indexOf 快 */
 var B64_INDEX = null
@@ -150,7 +152,7 @@ var request = createRequest(async function (ctx) {
   function expired() {
     return Date.now() > deadline
   }
-  var c = await getPanet()
+  var c = _fwOnly ? null : await getPanet()
   if (expired()) throw new Error('请求超时（等待后端就绪已超过时限，未发出请求）')
   if (c && typeof c.request === 'function') {
     if (!_toldTransport) {
@@ -178,6 +180,11 @@ var request = createRequest(async function (ctx) {
           ' body=' + body.length + 'B')
       } catch (e2) {}
       /*
+       * panet 已异常: 本次运行后续请求全部改走固件通道 (含登录 POST, 直接发,
+       * 不是把已经发过的请求重放一遍) —— 否则下一次 POST 仍会卡在 panet 上。
+       */
+      _fwOnly = true
+      /*
        * 原生失败后的回退【只对幂等方法】做:
        * 登录等 POST 带副作用 —— 服务器可能已经处理过(只是响应丢了),
        * 重放会造成重复认证甚至触发账号锁定。因此 POST 不重放, 直接把错误抛给上层。
@@ -199,7 +206,8 @@ var request = createRequest(async function (ctx) {
           var fb2 = await fwRequest(ctx)
           var norm2 = normalizeFirmwareRaw(fb2, ctx.maxBytes)
           if (norm2 && norm2.body && norm2.body.length > 0) {
-            try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl)') } catch (e1) {}
+            _fwOnly = true
+            try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl); 后续请求改走固件通道') } catch (e1) {}
             return norm2
           }
         } catch (e3) {
