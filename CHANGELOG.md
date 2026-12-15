@@ -4,34 +4,9 @@
 
 ---
 
-## [1.2.3] - 2026-12-15
+## [Unreleased]
 
-审查补齐（#9 审查 M6/M7/M8/M9）。
-
-### Fixed
-- **M7 密码不再进 URL**：登录默认只把表单放 body（与浏览器 HAR 一致：URL 只有 `t=li&ifEmailAuth=false`）；仅首次失败重试时降级为 query+body 双写，兼容只发 query 的旧 `.so`；重试前重新取门户页与 `gvi`。`test/h3c-imc.test.mjs` 新增旧 `.so` 降级用例（共 28 项）。
-- **M6 日志账号打码**：`index.vue` 的 `[登录] user=` 与 `[配置] 已存账号=` 不再输出明文用户名（适配器日志此前已打码）。
-- **M9 检测/取配置耗时**：`/portal/` 变体 8s→6s；templatePage 6s 且总预算 10s；备用页 2s 且总预算 6s，避免串行 probe 拖到几十秒。
-- **M8 文档**：README/about 补充 1.2.x fork 维护说明；发布说明补充覆盖安装提示。
-
-### Upgrade
-- 若覆盖安装后 `.so` 仍为旧库（部分固件会保留旧库），建议先卸载再安装；本版首次登录默认 body-only，旧 `.so` 会在重试时自动降级 query 双写。
-
-## [1.2.2] - 2026-12-15
-
-### Fixed
-- **panet 异常后整轮切到固件通道**：1.2.1 只在单次幂等请求上回退，后续请求（含登录 POST）仍先走 panet；若校园网 panet 对 POST 仍返回空响应，POST 不会回退导致登录失败。现在只要 panet 抛错或回退成功一次，本次运行后续请求直接走固件通道（`_fwOnly`），POST 从源头就不经过 panet，**不是重放**，与 1.1.9 实际成功的回退效果一致，同时保留「不重放已发 POST」的安全约束。
-- 新增 `backend-fallback` 用例：panet 空响应回退后，后续 POST 直接走固件通道（原生只调用 1 次）。
-
-## [1.2.1] - 2026-12-15
-
-### Fixed
-- **恢复 panet「200 空 body」的幂等回退**：1.2.0 沿用 #10/#11 的回退策略，只在 panet 抛错时才走固件通道；但真机校园网 iMC 动态页实测 panet 返回的是 `status=200 len=0`（不抛错），导致门户页为空（manual）、无法登录。现在 GET/HEAD/OPTIONS 遇到 200 空 body 会再用固件通道试一次（拿到非空响应才采用）；POST 等有副作用请求仍**不重放**。
-- 新增 `backend-fallback` 两条用例（GET 空 body 回退 / POST 空 body 不重放）。
-
-## [1.2.0] - 2026-12-15
-
-基于上游 `fix/cvi-runtime-parity`（#11）分支重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。
+基于上游 `fix/cvi-runtime-parity`（#11）分支：在保留 #11 运行时修复的同时重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。
 
 ### Added — H3C iMC 登录
 - **真实登录页发现**：从 `/portal/` 的 302 `Location` 或响应体里找 `/portal/templatePage/<id>/login_custom.jsp`，取回真实登录页并解析隐藏域（`customPageId`、`portalProxyIP/Port`、`pageType`、`pwdMode`、`appRootUrl` 等）。
@@ -43,23 +18,27 @@
 - `$falcon.jsapi.http.request` 只读 **`header` 对象**与 **`data` 对象**（字符串值按 `k=v` 原样拼表单）；原实现传 `headers` 数组 + `body` 字符串会被固件直接忽略 → 请求头全丢、POST 表单为空（门户页/登录回空或短响应）。`platform/fw-http.js` 现在同时带 `header`/`data`（保留旧字段兼容旧固件/测试）。
 - 修复 CVI 与 RK 回退通道的 204 判定（先判 `error` 再取 `result`）。
 
+### Fixed — 回退、兼容与耗时
+- **panet 200 空 body 的幂等回退**：#10/#11 只在 panet 抛错时回退；真机校园网 iMC 动态页 panet 返回 `status=200 len=0`（不抛错），门户页为空 → manual。现 GET/HEAD/OPTIONS 空 body 会用固件通道再试一次（拿到非空响应才采用）；panet 抛错或回退成功后本次运行后续请求（含登录 POST）直接走固件通道（`_fwOnly`），**POST 不重放**。
+- **登录默认 body-only**：URL 只有 `t=li&ifEmailAuth=false`，密码不进 URL / 访问日志（与浏览器 HAR 一致）；仅首次失败重试时降级 query+body 双写，兼容只发 query 的旧 `.so`；重试前重新取门户页与 `gvi`；明确的 JSON 业务错误不重试。
+- **检测/取配置耗时**：`/portal/` 变体 6s、templatePage 6s（总预算 10s）、备用页 2s（总预算 6s），避免串行 probe 拖到几十秒。
+
 ### Fixed — 审查项（#9 审查）
-- 回退通道不再重放带副作用的 POST（只对幂等方法回退；沿用 #10 实现）。
-- 中文响应不再按 latin1 取字节（固件返回的已解码文本重新按 UTF-8 编码，见 #11 `normalizeFirmwareRaw`）。
-- `gvi` 响应下发的 `Set-Cookie` 合并进后续登录请求（`coded` 可能与会话绑定）。
+- 回退通道不重放带副作用的 POST；中文响应不再按 latin1 取字节（固件已解码文本重新按 UTF-8 编码）。
+- `gvi` 响应下发的 `Set-Cookie` 合并进后续登录请求。
 - `decodePayload` 的 percent-only 形态按 UTF-8 还原中文；HTML 错误页里内嵌的 JS 对象不再被误判成响应 JSON。
 - `templatePage` 地址限定与门户同 host（防跨站 SSRF）。
 - 门户页为空时返回 `manual`（不再在无法确认的服务器上直接给登录表单）。
-- 登录重试只针对网络失败/空响应/解码失败/HTML 错误页（旧 `.so` 缺参时用 query 降级），重试前重新取门户页与 `gvi`（`valCodeD` 一次性）；明确的 JSON 业务错误不重试。
 - 心跳节流按周期一半发送（留余量）；区分 `heartBeatCyc=0`（明确免心跳）与缺失（未知，仍保活）。
-- 日志里的账号打码。
+- 日志里的账号打码（适配器 + `index.vue` 的 `[登录] user=`、`[配置] 已存账号=`）。
 
 ### Native
 - `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出。
 
 ### Tests / Docs
-- 新增 `test/h3c-imc.test.mjs`（H3C 适配器离线回归）与 `test/firmware-runtime.test.mjs` / `test/storage-consistency.test.mjs`（#11 既有）。
+- 新增 `test/h3c-imc.test.mjs`（28 项 H3C 适配器离线回归）；`backend-fallback` 补 panet 空响应回退 / 切固件通道用例（19 项）；全套离线测试 90 项。
 - `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头章节（标注 HAR 证据）。
+- README/about 补充 1.2.x fork 维护说明。
 
 ### Fixed（来自 #11）
 - **修复「记住密码」从未真正保存**：固件 storage 的文档接口是 `setStorage/getStorage`，代码却把对象形态 `setItem({key,value})` 排在首位；它调得通、不抛错、实际写空值，于是写入被误判为成功，平台文件那条路永远走不到。真机取证：`data/preferences.json` 里 `wifi_account` 为空串、没有 `wifi_account.json`、每次启动日志恒为「已存账号=无」。现改为文档签名优先 + 写入回读校验，并且读不到时回退平台文件。
