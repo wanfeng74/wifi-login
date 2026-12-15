@@ -843,3 +843,15 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
   要求不入库。
 - 1:1 mock 与测试：`test/h3c-imc.test.mjs`；真机日志与截图不在仓库。
 
+### 12.6 真机验证记录（2026-12-15）
+
+- **1.2.3**（基于 #11 运行时修复的 H3C 移植构建）在校园网环境下实机验证通过：
+  - **RK**：Y02-1 / RK3562 / aarch64，PenOS 4.34.0 → 登录成功
+  - **CVI/X5**：cv1826 / armv7，IoT Miniapp 1.6.3 → 登录成功
+- 验证链路与 §12.1–12.3 一致：`/portal/` 302 → `templatePage/20230531095629556/login_custom.jsp`（约 94.8 KB，
+  `customPageId=110`）→ `gvi` 取 `coded` → 登录 POST（`valCode=` 空 + `valCodeD=coded`）→ `errorNumber=1`
+  → 复查 `free`；勾选记住密码后回读校验通过。
+- 早前 **1.1.9**（旧基线 fork，H3C 协议与 `header`/`data` 修复相同）也在 RK 上实网成功，日志见本机
+  `_work/rk-1215-before-reinstall.log`（不入库）。
+- 说明：真机日志/截图按隐私要求不入库；需要可由维护者在校园网按上述步骤复核。
+
