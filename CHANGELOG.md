@@ -4,6 +4,18 @@
 
 ---
 
+## [1.1.9] - 2026-12-15
+
+### 修复
+
+- **CVI（32 位 / X5 cv1826）`$falcon.jsapi.http` 调用形态修正**（真机实测）：
+  该固件与 RK 同源的 `HttpApiExtension::request` 只读 **`header` 对象**与 **`data` 对象**
+  （字符串值，按 `k=v` 拼表单），原实现只传 `headers` 数组 + `body` 字符串 →
+  请求头全丢、POST body 为空（CVI 笔对 mock 实测：登录表单字段全空、无 `X-Requested-With`）。
+  现在 `net-cvi.js` 同时补齐 `header`/`data`，并保留旧字段兼容。
+- 真机验证：CVI 笔（armv7l / X5）走 `$falcon.jsapi.http` 完成 1:1 mock 登录
+  （`userName=test`、`valCodeD=coded`、`cookieOk=true`、`X-Requested-With` 均正确到达 mock）。
+
 ## [1.1.8] - 2026-12-15
 
 ### 修复

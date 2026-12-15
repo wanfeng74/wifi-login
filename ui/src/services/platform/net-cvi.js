@@ -57,6 +57,37 @@ function parseResCode(msg) {
   return m ? parseInt(m[1], 10) : 0
 }
 
+/* 头部对象: 固件 HttpApiExtension::request 真正读取的是 header 对象 (数组 headers 会被忽略)。
+ * 真机实测 (X5/cv1826 1.1.8): 只传 headers 数组时, 请求头与 POST body 全丢, 门户回空/短响应。 */
+function headerObject(headers) {
+  var out = {}
+  if (!headers) return out
+  for (var k in headers) {
+    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue
+    var v = headers[k]
+    if (v == null) continue
+    out[k] = String(v).replace(/[\r\n]+/g, ' ')
+  }
+  return out
+}
+
+/* 表单串 -> 对象 (值保持已编码形态): 固件把 data 对象按 k=v 原样拼接, 不会再转义 */
+function formDataOf(body) {
+  var s = String(body == null ? '' : body)
+  if (!s) return null
+  var out = {}
+  var any = false
+  var parts = s.split('&')
+  for (var i = 0; i < parts.length; i++) {
+    var part = parts[i]
+    if (!part) continue
+    var eq = part.indexOf('=')
+    out[eq >= 0 ? part.slice(0, eq) : part] = eq >= 0 ? part.slice(eq + 1) : ''
+    any = true
+  }
+  return any ? out : null
+}
+
 /* 固件返回值 -> net-core 的 raw 形态
  * 注意顺序: 204/失败的返回是 { error, result:{errorMessage} }, result 字段也在,
  * 所以必须先认 error, 再认 result, 否则 204 会被误当成 200+空包体(portal)。 */
@@ -98,11 +129,15 @@ var request = createRequest(async function (ctx) {
   }
   var opts = { url: ctx.url, method: String(ctx.method || 'GET').toUpperCase(), timeout: ctx.timeout }
   var lines = asHeaderLines(ctx.headers)
-  if (lines.length) opts.headers = lines
-  if (ctx.body != null) {
-    /* 固件文档未写 POST body 字段; 同时给 body/data, 由固件取其一 (实测 GET 官方首页正常) */
+  if (lines.length) {
+    opts.headers = lines
+    opts.header = headerObject(ctx.headers)
+  }
+  if (ctx.body != null && String(ctx.body).length) {
+    /* 固件真正读取 data 对象 (字符串值, k=v 原样拼接); body 字符串是旧假设, 保留做兼容 */
     opts.body = ctx.body
-    opts.data = ctx.body
+    var fd = formDataOf(ctx.body)
+    if (fd) opts.data = fd
   }
   var r
   try {
