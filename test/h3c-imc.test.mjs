@@ -21,6 +21,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
+import { bodyText } from '../ui/src/services/net-core.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -33,6 +34,8 @@ const captured = []
 const logs = []
 let serverBase = ''
 let mockMode = 'normal'
+/* 传输能力: 默认新 .so/固件通道支持 POST body; 测试旧 .so 时设为 false */
+let canPostBody = true
 
 function b64(s) {
   return Buffer.from(String(s), 'utf8').toString('base64')
@@ -71,6 +74,26 @@ var language = "Chinese";
 <input name="userName"><input type="password" name="userPwd">
 </form><span>H3C iMC Portal</span></body></html>`
 
+/* 备用登录页: 隐藏域与脚本里的配置是真实登录页才有的 (customPageId=110) */
+const ALT_PAGE = `<!DOCTYPE html><html><head><title>校园网认证</title>
+<script>
+var portalProxyIP = "10.65.169.253";
+var portalProxyPort = "50200";
+var appRootUrl = "http://10.65.169.253:8080/portal/";
+var customPageId = "110";
+var pwdMode = "0";
+var dcPwdNeedEncrypt = "1";
+var assignIpType = "0";
+var language = "Chinese";
+</script></head>
+<body><form action="pws?t=li" method="post">
+<input type="hidden" name="customPageId" value="110">
+<input type="hidden" name="portalProxyIP" value="10.65.169.253">
+<input type="hidden" name="portalProxyPort" value="50200">
+<input type="hidden" name="userip" value="10.65.191.226">
+<input name="userName"><input type="password" name="userPwd">
+</form><span>H3C iMC Portal (backup page)</span></body></html>`
+
 function startServer() {
   const srv = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1')
@@ -85,16 +108,55 @@ function startServer() {
       }
 
       if (req.method === 'GET' && url.pathname === '/portal/') {
-        if (mockMode === 'empty') return send(200, '')
+        if (mockMode === 'empty' || mockMode === 'emptyPortal' || mockMode === 'alt404') return send(200, '')
         if (mockMode === 'crossHost') {
           return send(200, LOGIN_PAGE + '<a href="http://evil.example/portal/templatePage/1/login_custom.jsp">x</a>')
+        }
+        if (mockMode === 'relativeTpl') {
+          /* 相对 Location: 应按当前页面目录 /portal/ 解析成 /portal/templatePage/... */
+          return send(302, '', { Location: 'templatePage/20230531095629556/login_custom.jsp?userip=10.65.191.226&userurl=http://x/' })
+        }
+        if (mockMode === 'cookieTpl') {
+          /* 302+Set-Cookie: 后续模板页必须带这个会话 Cookie */
+          return send(302, '', {
+            Location: '/portal/templatePage/20230531095629556/login_custom.jsp?userip=10.65.191.226&userurl=http://x/',
+            'Set-Cookie': 'JSESSIONID=abc123; Path=/',
+          })
         }
         return send(200, LOGIN_PAGE, {
           'Set-Cookie': ['JSESSIONID=abc123; Path=/; HttpOnly', 'i_p_c_op=false; Path=/', 'i_p_c_un=U; Path=/'],
         })
       }
 
+      /* 真实登录页 (templatePage): cookieTpl 模式下要求先拿到 302 的会话 Cookie */
+      if (req.method === 'GET' && url.pathname.startsWith('/portal/templatePage/')) {
+        if (mockMode === 'cookieTpl' && !/JSESSIONID=abc123/.test(cookie)) {
+          return send(403, 'missing session cookie')
+        }
+        return send(200, LOGIN_PAGE)
+      }
+
+      /* 备用登录页 (index_default.jsp / login.jsp 等): 用于 /portal/ 空体场景 */
+      if (req.method === 'GET' && (url.pathname === '/portal/index_default.jsp' || url.pathname === '/portal/login.jsp' || url.pathname === '/portal/default.jsp' || url.pathname === '/portal/portal.jsp')) {
+        if (mockMode === 'emptyPortal' || mockMode === 'alt404') {
+          if (url.pathname === '/portal/index_default.jsp' && mockMode === 'alt404') {
+            /* 404 页面即使正文很长也不能被当成登录页 */
+            return send(404, '<html><body>' + '错误页内容'.repeat(20) + '</body></html>')
+          }
+          if (url.pathname === '/portal/login.jsp' || url.pathname === '/portal/index_default.jsp') {
+            return send(200, ALT_PAGE, { 'Set-Cookie': 'JSESSIONID=abc123; Path=/' })
+          }
+        }
+        return send(404, 'not found')
+      }
+
       if (req.method === 'POST' && url.pathname === '/portal/pws' && url.searchParams.get('t') === 'gvi') {
+        if (mockMode === 'gviFail') {
+          /* 验证码失败: 短 HTML + Set-Cookie, 用于验证不提交旧 coded 且日志脱敏 Set-Cookie */
+          return send(200, '<html><head><title>验证码服务错误</title></head></html>', {
+            'Set-Cookie': 'GSID=SECRET_GVI_COOKIE; Path=/',
+          })
+        }
         /* gvi 响应带会话 Cookie: 验证适配器把 Set-Cookie 合并进后续登录请求 */
         return send(200, encPayload({ codeT: '0', coded: 'CODED123==', vCode: 'abcd', errorNumber: '1' }), {
           'Set-Cookie': 'GSID=gvi123; Path=/',
@@ -102,6 +164,14 @@ function startServer() {
       }
 
       if (req.method === 'POST' && url.pathname === '/portal/pws' && url.searchParams.get('t') === 'li') {
+        if (mockMode === 'dropLogin') {
+          /* 模拟登录请求发出后连接断开 (服务端可能已处理, 不能自动重放) */
+          return req.socket.destroy()
+        }
+        if (mockMode === 'emptyLogin') return send(200, '')
+        if (mockMode === 'htmlLoginErr') {
+          return send(200, '<html><head><title>登录失败</title></head><body>请重试</body></html>')
+        }
         /* legacy 模式模拟旧 .so: 只发 query, 忽略 body; query 没参数时返回 HTML 错误页 */
         const legacy = mockMode === 'legacy'
         const form = legacy
@@ -121,6 +191,18 @@ function startServer() {
         }
         if (form.userName === 'online') {
           return send(200, encPayload({ portServErrorCode: '1', portServErrorCodeDesc: '设备拒绝请求', errorNumber: '7' }))
+        }
+        if (mockMode === 'cycUnknown' || mockMode === 'cycZero') {
+          /* heartBeatCyc: "" (无效) 或 0 (明确免心跳), 且 portalLink 不带周期 */
+          const link = { userDevPort: 'Campus-Core_SW-vlan-00-0409@vlan', userStatus: '99', serialNo: '11328', clientLanguage: 'Chinese' }
+          return send(200, encPayload({
+            errorNumber: '1',
+            heartBeatCyc: mockMode === 'cycZero' ? 0 : '',
+            portalLink: b64(encodeURIComponent(JSON.stringify(link))),
+            userStatus: '99',
+            userDevPort: 'Campus-Core_SW-vlan-00-0409@vlan',
+            serialNo: '11328',
+          }))
         }
         const portalLinkJson = { userDevPort: 'Campus-Core_SW-vlan-00-0409@vlan', userStatus: '99', serialNo: '11328', heartBeatCyc: 60000, clientLanguage: 'Chinese' }
         return send(
@@ -203,7 +285,7 @@ function nodeRequest(opts) {
             statusCode: res.statusCode || 0,
             headerLines: lines,
             headers: headerMap,
-            text: buf.toString('latin1'),
+            text: bodyText(new Uint8Array(buf)),
             body: new Uint8Array(buf),
             error: '',
             finalUrl: opts.url,
@@ -232,9 +314,15 @@ function loadAdapter() {
     'request',
     'describeErr',
     'log',
-    code + '\nreturn { h3cImc, b64Encode, b64Decode, enc, decodePayload, parsePageConf, failMsg }'
+    'canSendPostBody',
+    code + '\nreturn { h3cImc, b64Encode, b64Decode, enc, decodePayload, parsePageConf, failMsg, htmlErrorInfo }'
   )
-  return factory(nodeRequest, (e) => (e && e.message ? e.message : String(e)), (tag, msg) => logs.push('[' + tag + '] ' + msg))
+  return factory(
+    nodeRequest,
+    (e) => (e && e.message ? e.message : String(e)),
+    (tag, msg) => logs.push('[' + tag + '] ' + msg),
+    () => Promise.resolve(canPostBody)
+  )
 }
 
 /* ------------------------------------------------------------------ *
@@ -527,8 +615,9 @@ test('errorNumber=-1 明确业务错误不重试', async () => {
   assert.equal(posts.length, 1, '明确错误不应重试: ' + posts.length)
 })
 
-test('login: 旧 .so 只发 query 时, 首次 body-only 失败后重试降级 query 双写', async () => {
+test('login: 旧 .so (不支持 POST body) 首次即 query+body 双写, 不靠失败重试', async () => {
   mockMode = 'legacy'
+  canPostBody = false
   try {
     const state = {}
     await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
@@ -536,10 +625,146 @@ test('login: 旧 .so 只发 query 时, 首次 body-only 失败后重试降级 qu
     const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
     assert.equal(r.ok, true)
     const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
-    assert.equal(posts.length, 2, '应重试一次: ' + posts.length)
-    assert.ok(!/userPwd=/.test(posts[0].search), '首次不应带 query 密码: ' + posts[0].search)
-    assert.match(posts[1].search, /userPwd=/, '重试应带 query 密码: ' + posts[1].search)
-    assert.equal(decodeForm(posts[1].body).userName, '20230101')
+    assert.equal(posts.length, 1, '只发一次登录 POST: ' + posts.length)
+    assert.match(posts[0].search, /userPwd=/, '旧 .so 首次就带 query 密码: ' + posts[0].search)
+    assert.equal(decodeForm(posts[0].body).userName, '20230101')
+  } finally {
+    mockMode = 'normal'
+    canPostBody = true
+  }
+})
+
+test('login: 网络失败/空响应/HTML 错误页都不自动重放 POST', async () => {
+  for (const mode of ['dropLogin', 'emptyLogin', 'htmlLoginErr']) {
+    mockMode = mode
+    try {
+      const state = {}
+      await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+      const before = captured.length
+      const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+      assert.equal(r.ok, false, mode + ' 应返回失败')
+      const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
+      assert.equal(posts.length, 1, mode + ' 登录 POST 只能发一次, 实际=' + posts.length)
+      if (mode === 'htmlLoginErr') assert.match(r.msg, /登录失败|错误页/)
+    } finally {
+      mockMode = 'normal'
+    }
+  }
+})
+
+test('templatePage: 相对 Location 按当前页面目录解析 (/portal/...)', async () => {
+  mockMode = 'relativeTpl'
+  const before = captured.length
+  try {
+    const state = {}
+    const r = await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    assert.equal(r.status, 'ready')
+    const calls = captured.slice(before).map((c) => c.path)
+    assert.ok(calls.includes('/portal/templatePage/20230531095629556/login_custom.jsp'), '应请求 /portal/templatePage/..., 实际=' + calls.join(','))
+    assert.ok(!calls.includes('/templatePage/20230531095629556/login_custom.jsp'), '不应解析成根路径')
+    assert.equal(state.conf.customPageId, '1')
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('templatePage: 302 的 Set-Cookie 会话带入模板页请求', async () => {
+  mockMode = 'cookieTpl'
+  const before = captured.length
+  try {
+    const state = {}
+    const r = await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    assert.equal(r.status, 'ready')
+    const tpl = captured.slice(before).find((c) => c.path === '/portal/templatePage/20230531095629556/login_custom.jsp')
+    assert.ok(tpl, '应请求模板页')
+    assert.match(tpl.headers.cookie || '', /JSESSIONID=abc123/, '模板页请求应带 302 的会话 Cookie: ' + (tpl.headers.cookie || ''))
+    assert.match(state.cookie || '', /JSESSIONID=abc123/)
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('备用页: /portal/ 空时用登录页配置, 登录提交 customPageId=110', async () => {
+  mockMode = 'emptyPortal'
+  try {
+    const state = {}
+    const r = await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    assert.equal(r.status, 'ready')
+    assert.equal(state.conf.customPageId, '110')
+    assert.equal(state.pageFields.customPageId, '110')
+    const before = captured.length
+    const lr = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(lr.ok, true, '备用页发现后登录应成功: ' + lr.msg)
+    const li = captured.slice(before).find((c) => c.method === 'POST' && /t=li/.test(c.search))
+    assert.equal(decodeForm(li.body).customPageId, '110', '登录必须用备用页发现的 customPageId')
+    assert.equal(decodeForm(li.body).portalProxyIP, '10.65.169.253')
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('备用页: 404 长正文被跳过, 继续尝试后续路径', async () => {
+  mockMode = 'alt404'
+  try {
+    const state = {}
+    const r = await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    assert.equal(r.status, 'ready')
+    assert.equal(state.conf.customPageId, '110', '应采纳 login.jsp 的页面配置')
+    assert.ok(logs.some((l) => /备用门户页跳过\(HTTP 404\)/.test(l)), logs.join('\n'))
+    assert.ok(captured.some((c) => c.path === '/portal/login.jsp'), '应继续尝试 login.jsp')
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('gvi 失败: 明确失败不提交登录 POST, 且日志脱敏 Set-Cookie', async () => {
+  mockMode = 'gviFail'
+  try {
+    const state = {}
+    await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    const before = captured.length
+    const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(r.ok, false)
+    assert.match(r.msg, /验证码/)
+    assert.equal(state.captcha, null)
+    const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
+    assert.equal(posts.length, 0, '验证码获取失败不应提交登录: ' + posts.length)
+    assert.ok(!logs.some((l) => /SECRET_GVI_COOKIE/.test(l)), 'Set-Cookie 值不得进日志: ' + logs.join('\n'))
+    assert.ok(logs.some((l) => /set-cookie=<存在,已脱敏>/.test(l)), '应记录 Set-Cookie 存在性')
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('htmlErrorInfo: base64(encodeURIComponent(中文)) 也能还原', () => {
+  const raw = Buffer.from('密码错误', 'utf8').toString('base64')
+  const pct = Buffer.from(encodeURIComponent('密码错误'), 'utf8').toString('base64')
+  assert.equal(A.htmlErrorInfo('errorPage.jsp?errorinfo=' + encodeURIComponent(raw)), '密码错误')
+  assert.equal(A.htmlErrorInfo('errorPage.jsp?errorinfo=' + encodeURIComponent(pct)), '密码错误')
+})
+
+test('heartbeat: 无效/缺失的 heartBeatCyc 记为未知并继续保活; 明确 0 才免心跳', async () => {
+  mockMode = 'cycUnknown'
+  try {
+    const state = {}
+    await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    const lr = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(lr.ok, true)
+    assert.equal(state.hb.heartBeatCyc, -1, '空串心跳周期应视为未知(-1), 实际=' + state.hb.heartBeatCyc)
+    state.hb.lastAt = 0
+    const before = captured.length
+    await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
+    assert.equal(captured.slice(before).filter((c) => /doHeartBeat/.test(c.path)).length, 1, '未知周期应继续发心跳')
+  } finally {
+    mockMode = 'normal'
+  }
+  mockMode = 'cycZero'
+  try {
+    const state = {}
+    await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    const lr = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(lr.ok, true)
+    assert.equal(state.hb.heartBeatCyc, 0, '明确 0 才免心跳, 实际=' + state.hb.heartBeatCyc)
   } finally {
     mockMode = 'normal'
   }

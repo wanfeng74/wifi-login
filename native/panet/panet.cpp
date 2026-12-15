@@ -796,6 +796,15 @@ public:
 
 
 
+    // apiVersion() -> Promise<number>
+    // 2 = request 支持 POST body + 自定义请求头; 旧版 .so 没有本方法 (只认 query)。
+    // 适配器据此决定登录首次就 body-only (新库) 还是 query+body 双写 (旧库),
+    // 避免"先 body-only 失败再重放 POST"的兼容重试。
+    void apiVersion(JQAsyncInfo &info)
+    {
+        info.post(2);
+    }
+
     // wifiSsid() -> Promise<string>  (当前连接的 WiFi 名称; 取不到返回空串)
     // 固件未暴露 SSID 查询 JSAPI, 这里按可靠性依次尝试:
     //   1) iw dev <if> link   (首选: 直接读内核 nl80211, 不依赖 supplicant socket)
@@ -832,6 +841,7 @@ static JSValue createPanet(JQModuleEnv *env)
     tpl->SetProtoMethodPromise("mkdirs", &Panet::mkdirs);
     tpl->SetProtoMethodPromise("readFile", &Panet::readFile);
     tpl->SetProtoMethodPromise("removeFile", &Panet::removeFile);
+    tpl->SetProtoMethodPromise("apiVersion", &Panet::apiVersion);
     tpl->SetProtoMethodPromise("wifiSsid", &Panet::wifiSsid);
     return tpl->CallConstructor();
 }

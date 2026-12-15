@@ -272,6 +272,107 @@ await test('panet 空响应回退成功后, 后续请求(含 POST)直接走固�
   assert.match(r.stdout, /ok/)
 })
 
+await test('固件回退失败时不永久禁用原生通道 (下次请求仍尝试原生)', async () => {
+  const r = await runNet(`
+    let nativeCalls = 0
+    let fwCalls = 0
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; throw new Error('fw boom') } } } }
+    globalThis.Panet = function () {
+      this.request = async () => { nativeCalls++; throw new Error('native boom') }
+    }
+    const { request } = await import('${NET_URL}')
+    const r1 = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (r1.ok !== false) { console.error('第一次应失败'); process.exit(1) }
+    const r2 = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (r2.ok !== false) { console.error('第二次应失败'); process.exit(1) }
+    if (nativeCalls !== 2) { console.error('原生调用次数=' + nativeCalls + ' (回退失败后仍应重试原生)'); process.exit(1) }
+    if (fwCalls !== 2) { console.error('固件调用次数=' + fwCalls); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('POST 原生抛错: 不重放, 且不禁用后续原生通道', async () => {
+  const r = await runNet(`
+    let nativeCalls = 0
+    let fwCalls = 0
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; return { result: 'fw' } } } } }
+    globalThis.Panet = function () {
+      this.request = async (url, method) => {
+        nativeCalls++
+        if (method === 'POST') throw new Error('post boom')
+        return { statusCode: 200, headers: [], body: Buffer.from('hi').toString('base64') }
+      }
+    }
+    const { request } = await import('${NET_URL}')
+    const r1 = await request({ url: 'http://example.test/', method: 'POST', timeout: 5, body: 'userPwd=x' })
+    if (r1.ok !== false) { console.error('POST 应失败'); process.exit(1) }
+    if (fwCalls !== 0) { console.error('POST 被重放到固件通道 ' + fwCalls + ' 次'); process.exit(1) }
+    const r2 = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (r2.text !== 'hi') { console.error('GET body=' + JSON.stringify(r2.text)); process.exit(1) }
+    if (nativeCalls !== 2) { console.error('原生调用次数=' + nativeCalls + ' (POST 失败不应把后续请求固定到固件通道)'); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('回退结果保留 204 空响应, 并反映到后端状态', async () => {
+  const r = await runNet(`
+    globalThis.$falcon = { jsapi: { http: { request: async () => ({ error: 3, result: { errorMessage: 'curl failed, resCode:204' } }) } } }
+    globalThis.Panet = function () {
+      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+    }
+    const { request, backendStatus, describeTransport } = await import('${NET_URL}')
+    const res = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (res.statusCode !== 204) { console.error('statusCode=' + res.statusCode); process.exit(1) }
+    if (res.text !== '') { console.error('text=' + JSON.stringify(res.text)); process.exit(1) }
+    const st = backendStatus()
+    if (st.nativeReady !== false || st.state !== 'fallback') { console.error('backendStatus=' + JSON.stringify(st)); process.exit(1) }
+    if (!/固件/.test(describeTransport())) { console.error('transport=' + describeTransport()); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('回退结果保留带 Location 的空 3xx 重定向', async () => {
+  const r = await runNet(`
+    globalThis.$falcon = { jsapi: { http: { request: async () => ({ result: { statusCode: 302, headers: ['Location: /login'], body: '' } }) } } }
+    globalThis.Panet = function () {
+      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+    }
+    const { request } = await import('${NET_URL}')
+    const res = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (res.statusCode !== 302) { console.error('statusCode=' + res.statusCode); process.exit(1) }
+    if ((res.headers.location || '') !== '/login') { console.error('location=' + res.headers.location); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('canSendPostBody: 旧 .so 无 apiVersion -> false; 新 .so apiVersion=2 -> true; 无原生库 -> true', async () => {
+  const cases = [
+    { name: 'old', panet: `globalThis.Panet = function () { this.request = async () => ({ statusCode: 200, headers: [], body: '' }) }`, expect: false },
+    { name: 'new', panet: `globalThis.Panet = function () { this.request = async () => ({ statusCode: 200, headers: [], body: '' }); this.apiVersion = async () => 2 }`, expect: true },
+    { name: 'fw', panet: '', expect: true },
+  ]
+  for (const c of cases) {
+    const r = await runNet(`
+      globalThis.$falcon = { jsapi: { http: { request: async () => ({ result: 'x' }) } } }
+      ${c.panet}
+      const { canSendPostBody } = await import('${NET_URL}')
+      const v = await canSendPostBody()
+      if (v !== ${c.expect}) { console.error('${c.name}: got ' + v); process.exit(1) }
+      console.log('ok')
+    `)
+    assert.equal(r.status, 0, c.name + ': ' + r.stderr)
+    assert.match(r.stdout, /ok/)
+  }
+})
+
 /* ---- 汇总 ---- */
 
 console.log('')

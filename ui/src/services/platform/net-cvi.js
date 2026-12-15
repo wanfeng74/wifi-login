@@ -78,6 +78,11 @@ export async function systemInfo() {
 
 export { request, describeErr }
 
+/* 与 RK 版 net.js 的同名导出保持接口一致: CVI 只有固件通道, data 对象支持 POST body */
+export async function canSendPostBody() {
+  return true
+}
+
 /* 当前生效的传输通道名 (空串 = 该固件不可用), 供日志/状态页展示 */
 export function describeTransport() {
   return httpModule() ? 'falcon.jsapi.http' : ''

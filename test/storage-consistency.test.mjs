@@ -369,10 +369,15 @@ await test('a stale platform copy is rejected by the version watermark after the
     if (String(p).endsWith('wifi_account.json')) throw new Error('EACCES')
     files.set(p, text)
   }
+  native.removeFile = async (p) => {
+    if (String(p).endsWith('wifi_account.json')) throw new Error('EACCES')
+    files.delete(p)
+  }
   const store = await freshStore({ native, firmwareStorage: storage })
   const ok = await store.saveAccount({ username: 'fresh', password: 'freshpw', remember: true }, 'NewNet')
   assert.equal(ok, true)
   assert.ok(files.get('/data/app/account_rev.json'), '写成功后必须记下版本水位')
+  assert.equal(files.get('/data/app/wifi_account.json'), staleFile, '旧文件必须仍存在 (写/删均失败), 水位测试才有意义')
 
   /* 键值此后彻底不可用: 只剩 rev 1 的旧文件 */
   const rebooted = await freshStore({ native, firmwareStorage: null })
@@ -380,6 +385,48 @@ await test('a stale platform copy is rejected by the version watermark after the
   assert.equal(acc.username, '', '比水位更旧的副本必须被拒绝, 旧密码不能复活')
   const stale = await rebooted.loadAccount('OldNet')
   assert.equal(stale.username, '', '旧文件里的旧账号同样不能复活')
+})
+
+await test('a save after watermark-filtered read gets a rev above the watermark', async () => {
+  const files = new Map()
+  files.set('/data/app/wifi_account.json', JSON.stringify({
+    version: 2, rev: 1,
+    accounts: { OldNet: { username: 'olduser', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  }))
+  files.set('/data/app/account_rev.json', '2')
+  const native = {
+    readFile: async (p) => { if (!files.has(p)) throw new Error('missing'); return files.get(p) },
+    writeFile: async (p, text) => { files.set(p, text) },
+    removeFile: async (p) => { files.delete(p) },
+  }
+  /* 键值不可用 -> 只剩被水位(2)过滤掉的 rev1 文件 -> 内存归一化为默认库; 水位必须保留 */
+  const store = await freshStore({ native, firmwareStorage: null })
+  const before = await store.loadAccount('OldNet')
+  assert.equal(before.username, '', '旧副本应被水位过滤')
+  const ok = await store.saveAccount({ username: 'fresh', password: 'freshpw', remember: true }, 'NewNet')
+  assert.equal(ok, true)
+  const saved = JSON.parse(files.get('/data/app/wifi_account.json'))
+  assert.equal(saved.rev, 3, '新版本必须高于水位 2, 不能从 1 重新编号: ' + saved.rev)
+})
+
+await test('async KV read rejection is not treated as a clean fallback', async () => {
+  /* getStorage 异步拒绝 (不是同步 throw): 读失败不能被当成"确认没有陈旧值" */
+  const storage = {
+    getStorage() { return Promise.reject(new Error('EIO')) },
+    setStorage() { return Promise.reject(new Error('EROFS')) },
+    removeStorage() { return Promise.resolve() },
+  }
+  const store = await freshStore({
+    native: {
+      readFile: async () => { throw new Error('missing') },
+      writeFile: async () => {},
+      removeFile: async () => {},
+    },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'u6', password: 'p6', remember: true }, 'Net6')
+  assert.equal(ok, false, '键值读异步失败时无法确认陈旧值/清理结果, 不能报保存成功')
 })
 
 await test('revision keeps increasing across consecutive writes in one session', async () => {

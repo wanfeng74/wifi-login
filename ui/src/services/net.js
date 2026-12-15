@@ -113,6 +113,7 @@ export async function systemInfo() {
  * 只能由平台层自报 —— CVI 平台层同样导出本函数(报告固件 JSAPI 通道)。 */
 export function describeTransport() {
   var st = backendState()
+  if (_fwOnly) return httpModule() ? 'falcon.jsapi.http (固件原生 JSAPI)' : ''
   if (st.nativeReady) return 'panet (自研原生库)'
   if (httpModule()) return 'falcon.jsapi.http (固件原生 JSAPI)'
   return ''
@@ -122,19 +123,61 @@ export function describeTransport() {
 export function backendStatus() {
   var st = backendState()
   var hasFw = !!httpModule()
+  var nativeReady = !_fwOnly && st.nativeReady
   return {
-    state: st.state,
-    reason: st.reason,
-    nativeReady: st.nativeReady,
+    state: _fwOnly ? 'fallback' : st.state,
+    reason: _fwOnly ? '原生通道异常，已切换到固件通道' : st.reason,
+    nativeReady: nativeReady,
     firmwareReady: hasFw,
-    usable: st.nativeReady || hasFw,
+    usable: nativeReady || hasFw,
   }
+}
+
+/*
+ * 当前传输能否发送 POST body (固件表单):
+ *   - 固件通道 / 无原生库: 可以 (data 对象);
+ *   - 新版原生库 (暴露 apiVersion >= 2): 可以;
+ *   - 旧版 .so 只认 query: 返回 false, 适配器据此首次就带 query 双写, 不靠失败后重放。
+ * 由 CVI 平台层同名导出 (恒 true)。
+ */
+export async function canSendPostBody() {
+  if (_fwOnly) return true
+  var c = await getPanet()
+  if (!c) return true
+  if (typeof c.apiVersion === 'function') {
+    try {
+      var v = await c.apiVersion()
+      return Number(v) >= 2
+    } catch (e) {}
+  }
+  return false
 }
 
 /* 幂等方法判定: GET/HEAD 可安全重试; POST/PUT 等有副作用, 失败不重放 */
 function isIdempotent(method) {
   var m = String(method || 'GET').toUpperCase()
   return m === 'GET' || m === 'HEAD' || m === 'OPTIONS'
+}
+
+/* 固件回退结果是否值得替换原生空响应: 非空 body / 204 / 带 Location 的 3xx */
+function fwFallbackUseful(raw) {
+  if (!raw) return false
+  if (raw.body && raw.body.length > 0) return true
+  var st = Number(raw.statusCode) || 0
+  if (st === 204) return true
+  if (st >= 300 && st < 400) {
+    var hs = raw.headers
+    if (hs && !Array.isArray(hs) && typeof hs === 'object') {
+      for (var k in hs) {
+        if (Object.prototype.hasOwnProperty.call(hs, k) && /^location$/i.test(k)) return true
+      }
+    } else if (hs) {
+      for (var i = 0; i < hs.length; i++) {
+        if (/^\s*location\s*:/i.test(String(hs[i]))) return true
+      }
+    }
+  }
+  return false
 }
 
 var request = createRequest(async function (ctx) {
@@ -180,11 +223,6 @@ var request = createRequest(async function (ctx) {
           ' body=' + body.length + 'B')
       } catch (e2) {}
       /*
-       * panet 已异常: 本次运行后续请求全部改走固件通道 (含登录 POST, 直接发,
-       * 不是把已经发过的请求重放一遍) —— 否则下一次 POST 仍会卡在 panet 上。
-       */
-      _fwOnly = true
-      /*
        * 原生失败后的回退【只对幂等方法】做:
        * 登录等 POST 带副作用 —— 服务器可能已经处理过(只是响应丢了),
        * 重放会造成重复认证甚至触发账号锁定。因此 POST 不重放, 直接把错误抛给上层。
@@ -192,12 +230,17 @@ var request = createRequest(async function (ctx) {
       if (!isIdempotent(ctx.method)) throw e
       /* 切换传输通道前再查一次: 到这一步已经超时的话不能再发一次 */
       if (expired()) throw e
+      /* 只有固件回退真正成功, 才把本次运行后续请求切到固件通道;
+       * 回退失败/不存在时保持原生通道, 下次请求仍会重新尝试原生 (CodeRabbit: 不要在回退成功前禁用原生)。 */
       var fb = await fwRequest(ctx)
+      _fwOnly = true
       return normalizeFirmwareRaw(fb, ctx.maxBytes)
     }
     /*
      * panet 返回 200 但 body 为空 (真机校园网 iMC 动态页实测出现过): 对幂等方法
-     * 再用固件通道试一次, 拿到非空响应就采用; 非幂等(POST 等)不重放, 避免重复提交凭据。
+     * 再用固件通道试一次; 非幂等(POST 等)不重放, 避免重复提交凭据。
+     * 回退结果不能只看正文长度: 空 body 的 204 (无需认证) 与带 Location 的 3xx
+     * 重定向同样是有效响应, 不能丢弃后被原生 200 空响应覆盖。
      */
     if (res && isIdempotent(ctx.method)) {
       var emptyBody = (res.statusCode === 200 || res.statusCode === 0) && (!res.body || String(res.body).length === 0)
@@ -205,7 +248,7 @@ var request = createRequest(async function (ctx) {
         try {
           var fb2 = await fwRequest(ctx)
           var norm2 = normalizeFirmwareRaw(fb2, ctx.maxBytes)
-          if (norm2 && norm2.body && norm2.body.length > 0) {
+          if (fwFallbackUseful(norm2)) {
             _fwOnly = true
             try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl); 后续请求改走固件通道') } catch (e1) {}
             return norm2

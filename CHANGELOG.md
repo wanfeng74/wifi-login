@@ -19,8 +19,8 @@
 - 修复 CVI 与 RK 回退通道的 204 判定（先判 `error` 再取 `result`）。
 
 ### Fixed — 回退、兼容与耗时
-- **panet 200 空 body 的幂等回退**：#10/#11 只在 panet 抛错时回退；真机校园网 iMC 动态页 panet 返回 `status=200 len=0`（不抛错），门户页为空 → manual。现 GET/HEAD/OPTIONS 空 body 会用固件通道再试一次（拿到非空响应才采用）；panet 抛错或回退成功后本次运行后续请求（含登录 POST）直接走固件通道（`_fwOnly`），**POST 不重放**。
-- **登录默认 body-only**：URL 只有 `t=li&ifEmailAuth=false`，密码不进 URL / 访问日志（与浏览器 HAR 一致）；仅首次失败重试时降级 query+body 双写，兼容只发 query 的旧 `.so`；重试前重新取门户页与 `gvi`；明确的 JSON 业务错误不重试。
+- **panet 200 空 body 的幂等回退**：#10/#11 只在 panet 抛错时回退；真机校园网 iMC 动态页 panet 返回 `status=200 len=0`（不抛错），门户页为空 → manual。现 GET/HEAD/OPTIONS 空 body 会用固件通道再试一次（回退结果接受非空 body、204 空响应、带 `Location` 的空 3xx）；**panet 抛错或回退成功后**本次运行后续请求（含登录 POST）才改走固件通道（`_fwOnly`），回退失败/固件不存在时仍保留原生通道；`describeTransport()`/`backendStatus()` 反映实际通道。
+- **登录默认 body-only**：URL 只有 `t=li&ifEmailAuth=false`，密码不进 URL / 访问日志（与浏览器 HAR 一致）。旧 `.so`（无 `apiVersion`，只认 query）通过 `canSendPostBody()` 能力探测**首次即 query+body 双写**；登录 POST 只发一次，不自动重试/重放（失败由用户再次发起，重新取门户页与 `gvi`）。
 - **检测/取配置耗时**：`/portal/` 变体 6s、templatePage 6s（总预算 10s）、备用页 2s（总预算 6s），避免串行 probe 拖到几十秒。
 
 ### Fixed — 审查项（#9 审查）
@@ -32,12 +32,20 @@
 - 心跳节流按周期一半发送（留余量）；区分 `heartBeatCyc=0`（明确免心跳）与缺失（未知，仍保活）。
 - 日志里的账号打码（适配器 + `index.vue` 的 `[登录] user=`、`[配置] 已存账号=`）。
 
+### Fixed — 第二轮审查（CodeRabbit）
+- **页面会话贯穿**：`/portal/` 的 302+`Set-Cookie` 合并进会话，模板页/查询变体/备用页请求都带当前 `Cookie`；相对 `Location: templatePage/...` 按当前页面 URL（`/portal/`）解析；备用页只接受 2xx（404 长正文不再当登录页）；备用页隐藏域/配置写入 `state`，空 `/portal/` 不覆盖已发现配置；`loadConf`、登录与重试统一复用 `fetchPortalPage`。
+- **验证码**：每次登录先清空 `state.captcha`；`gvi` 获取失败明确报错、不提交旧 `coded`；登录 POST 不自动重试/重放。
+- **心跳**：只有明确 `0`/`"0"` 才免心跳；空串/非法/负数记为未知（`-1`）照常保活；`portalLink` 无效周期不覆盖顶层有效值。
+- **日志脱敏**：`diagResp` 不记录 `Set-Cookie` 值（仅记录存在性）；`htmlErrorInfo` 继续解 Base64 内的百分号编码。
+- **传输层**：回退成功前不禁用原生通道；回退保留 204 与带 `Location` 的 3xx；后端状态反映实际通道；新增 `canSendPostBody()`（新原生库 `apiVersion()=2`；旧 `.so` 无此方法 → 首次 query 双写）。
+- **存储（#11 范围，随本 PR 一并修）**：保留 `account_rev` 水位作为写入 rev 下限（水位过滤后不从 1 重编号）；`kvRead` 区分"确认缺失"与"读取失败/超时"（`unknown` 不能当干净）；`kvRemove` 回读失败不判成功；`store.js` 在文件写成功后恢复对后备 KV 的镜像写。
+
 ### Native
-- `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出。
+- `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出；新增 `apiVersion()`（=2，表示支持 POST body + 自定义头）。
 
 ### Tests / Docs
-- 新增 `test/h3c-imc.test.mjs`（28 项 H3C 适配器离线回归）；`backend-fallback` 补 panet 空响应回退 / 切固件通道用例（19 项）；全套离线测试 90 项。
-- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头章节（标注 HAR 证据）。
+- 新增 `test/h3c-imc.test.mjs`（36 项 H3C 适配器离线回归）；`backend-fallback` 24 项；`storage-consistency` 19 项；全套离线测试 100+ 项。
+- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头 / 两轮审查修复章节（标注 HAR 证据）。
 - README/about 补充 1.2.x fork 维护说明。
 
 ### Fixed（来自 #11）
