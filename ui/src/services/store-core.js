@@ -17,6 +17,9 @@ var KV_KEY = 'wifi_account'
 
 export function createStore(io) {
   var _memory = null // 读写缓存
+  /* 从 account_rev 水位读到的"已知最新版本"; 即使所有副本被水位过滤、内存被归一化为默认库,
+   * 也要保留它作为下一次 rev 的下限 (否则新写入从 1 重编号, 会输给随后恢复的旧副本)。 */
+  var _watermark = 0
 
   function normalizeSsid(ssid) {
     var s = ssid == null ? '' : String(ssid)
@@ -156,20 +159,24 @@ export function createStore(io) {
       if (r === '__TIMEOUT__') continue
       if (r && r.__error__) continue
       var back = await kvRead(key)
-      if (!back.ok) return true /* 回读为空 = 确实清掉了 */
+      /* 只有"回读成功且确认不存在"才算清掉; 回读失败/超时是未知, 不能当成功 */
+      if (!back.ok && !back.unknown) return true
     }
     return false
   }
 
   /*
-   * 读取固件键值。顺序按官方文档 storage-kv.md 的签名优先:
-   *   getStorage(key) 是文档接口; getItem/getValue 只在个别固件上存在。
-   * 注意: 键"存在但值为空串"不算读到数据 —— 此时要返回 ok:false,
-   * 让调用方继续去看平台文件, 否则一个空值会把另一侧的真实数据永久挡住。
+   * 读取固件键值。返回 { ok, value, unknown }:
+   *   - ok:true             读到非空值;
+   *   - ok:false, unknown:false  读取成功但没有值 (确认为空/无此键);
+   *   - ok:false, unknown:true   异步拒绝/超时等, 无法判断 (不能当"没有陈旧值");
+   *   - 没有键值后端 → ok:false, unknown:false。
+   * 顺序按官方文档 storage-kv.md 的签名优先: getStorage(key) 是文档接口;
+   * 注意: 键"存在但值为空串"不算读到数据 —— 让调用方继续看平台文件。
    */
   async function kvRead(key) {
     var s = falconStorage()
-    if (!s) return { ok: false, value: null }
+    if (!s) return { ok: false, value: null, unknown: false }
     var attempts = []
     if (typeof s.getStorage === 'function') attempts.push(function () { return s.getStorage(key) })
     if (typeof s.getItem === 'function') {
@@ -179,15 +186,23 @@ export function createStore(io) {
     if (typeof s.getStorage === 'function') {
       attempts.push(function () { return s.getStorage({ key: key }) })
     }
+    var failed = 0
     for (var i = 0; i < attempts.length; i++) {
       var r = await kvTimeout(attempts[i](), 1500)
-      if (r === '__TIMEOUT__') continue
-      if (r && r.__error__) continue
+      if (r === '__TIMEOUT__') {
+        failed++
+        continue
+      }
+      if (r && r.__error__) {
+        failed++
+        continue
+      }
       var v = unwrapValue(r, key)
-      if (v == null || v === '') continue /* 空值视为没读到 */
-      return { ok: true, value: v }
+      if (v == null || v === '') continue /* 空值视为没读到 (但读取本身是成功的) */
+      return { ok: true, value: v, unknown: false }
     }
-    return { ok: false, value: null }
+    /* 所有尝试都失败 → 无法判断; 至少有一次成功但为空 → 确认没有值 */
+    return { ok: false, value: null, unknown: failed > 0 && failed === attempts.length }
   }
 
   /*
@@ -265,6 +280,8 @@ export function createStore(io) {
     } catch (e4) {
       markRev = 0
     }
+    /* 即使副本全被水位过滤/归一化为默认库, 也保留已知水位 (作为下次写入 rev 的下限) */
+    if (markRev > _watermark) _watermark = markRev
     var best = null
     for (var i = 0; i < docs.length; i++) {
       var doc = docs[i]
@@ -274,13 +291,16 @@ export function createStore(io) {
       if (!best || docRev > (Number(best.rev) || 0)) best = doc
     }
     _memory = normalize(best)
+    if (Number(_memory.rev) > _watermark) _watermark = Number(_memory.rev) || 0
     return _memory
   }
 
   async function write() {
+    /* 新版本 > 内存已知 rev 与水位下限 (CodeRabbit: 水位过滤后不能从 1 重编号) */
+    var nextRev = Math.max(Number(_memory.rev) || 0, _watermark) + 1
     var data = {
       version: SCHEMA_VERSION,
-      rev: (Number(_memory.rev) || 0) + 1,
+      rev: nextRev,
       accounts: {},
       ssid: _memory.ssid,
       serverBase: _memory.serverBase,
@@ -292,6 +312,7 @@ export function createStore(io) {
     /* 会话内必须单调: 不写回 _memory 的话, 同一会话里连续两次写入会得到相同的 rev,
      * 平局规则就可能把上一次的内容当成"同样新"而选中旧的。 */
     _memory.rev = data.rev
+    if (nextRev > _watermark) _watermark = nextRev
     var text = JSON.stringify(data)
     /*
      * 权威源与副本:
@@ -334,7 +355,9 @@ export function createStore(io) {
       var kvState = 'unknown'
       try {
         var back = await kvRead(KV_KEY)
-        kvState = back.ok === true ? 'stale' : 'clean'
+        if (back.ok) kvState = 'stale'
+        else if (back.unknown) kvState = 'unknown'
+        else kvState = 'clean'
       } catch (e3) {
         kvState = 'unknown'
       }
@@ -361,6 +384,7 @@ export function createStore(io) {
   async function markRevision(rev) {
     try {
       if (io.writeKey) await io.writeKey('account_rev', String(rev))
+      _watermark = Math.max(_watermark, Number(rev) || 0)
     } catch (e) {}
   }
 

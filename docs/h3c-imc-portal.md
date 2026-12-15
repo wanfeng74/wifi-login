@@ -273,13 +273,14 @@ POST {appRootUrl}pws?t=lo      (表单字段版本差异见 §5)
   不要猜。本仓库已有 `ui/src/services/aes.js` (AES-128-ECB) 可复用, 但**没有证据**表明
   iMC 用 AES-128-ECB 处理 `userPwd`。
 
-### 2.5 `t=li` 的 body 与旧 `.so` 的 query 降级
+### 2.5 `t=li` 的 body 与旧 `.so` 的 query 双写
 
 - **[证]** 浏览器 HAR 里登录请求 URL 只有 `pws?t=li&ifEmailAuth=false`，32 个表单字段**全部在
   `application/x-www-form-urlencoded` body 里**，密码不进 URL / 访问日志。
-- 实现默认 **body-only**（`userPwd` 不再出现在 query）。仅当首次 POST 失败（网络失败 / 空响应 /
-  解码失败 / HTML 错误页）时，重试会改用 **query+body 双写**：兼容只发 query 的旧版
-  `libjsapi_panet.so`（旧 `.so` 会忽略 body，服务器返回缺参错误页）。重试前会重新取门户页与 `gvi`。
+- 实现按传输能力选择形态（`net.js canSendPostBody()`）：固件通道与**暴露 `apiVersion() >= 2` 的新原生库**
+  走 **body-only**；**旧版 `.so`（无 `apiVersion`，只认 query）** 首次就带 **query+body 双写**。
+  不采用"先 body-only 失败再重放 POST"的兼容方式 —— 带 `userPwd` 的 POST 可能已被服务器处理，
+  登录 POST 只发一次、失败后由用户再次发起（每次登录都重新取门户页与 `gvi`）。
 - 心跳 `doHeartBeat.jsp` 仍保持 query+body 双写（参数不含密码；旧 `.so` 兼容），见 §4.3。
 
 ---
@@ -665,7 +666,7 @@ curl -s "http://10.65.x.x:8080/portal/pws?t=lo" \
    `Cookie` 带 `hello1=<账号>`; body 含 `e_d=`; 成功恒返回 `stat:0`;
    失败**连续 3 次**才清 `state.hb` (单次网络抖动不清, 与 §4.5 一致) (§4.3~§4.5)。
 5. `logout()` 走 `POST pws?t=lo`; 失败只提示不阻断; `errorNumber=7 → ok` 仍是 **[推]** (§5.1)。
-6. 登录参数**只放 body**（与 HAR 一致，密码不进 URL）；首次失败重试时降级为 query+body 双写以兼容旧 `.so`；密码 `base64` 后再 URL 编码; `usermac` 发送空值
+6. 登录参数**只放 body**（与 HAR 一致，密码不进 URL）；旧 `.so`（无 `apiVersion`）由传输能力探测选择首次即 query+body 双写；登录 POST 只发一次、不自动重试/重放；密码 `base64` 后再 URL 编码; `usermac` 发送空值
    (未使用 `"null"` 字面量, 待真网对比, §2.1)。
 7. 诊断日志写入 `wifi.log`: `[H3C] 取门户页 … / 登录 POST pws?t=li … / 登录返回 … errorNumber=… /
    心跳失败 … / 下线返回 …`, 可按 §7 逐项取证。
@@ -809,7 +810,8 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
   （不是 UTF-8 百分号编码）；`i_p_c_un` 同理。
 - **[证]** 登录表单共 32 个字段（含 `userName`、`userPwd=base64(密码)`、`isSavePwd=on`、
   `serviceTypeHIDE`、`usermac=null` 等），全部在 body；URL 只有 `t=li&ifEmailAuth=false`。
-  适配器默认 body-only，仅首次失败重试时降级 query+body 双写以兼容只发 query 的旧 `.so`。
+  适配器对固件通道/新原生库走 body-only；旧 `.so`（无 `apiVersion`）首次即 query+body 双写。
+  登录 POST 不自动重试/重放（失败后由用户再次发起，重新取门户页与 `gvi`）。
 
 ### 12.3 登录成功响应与心跳
 
@@ -836,6 +838,9 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
     改为 `header`/`data` 后 32 字段、Cookie、`valCodeD` 全部正确到达。
 - **[证]** 固件返回的是已解码文本，按 latin1 取字节会破坏中文（页面长度 94541→93457）；需按 UTF-8 重新编码
   （`platform/fw-http.js` 的 `normalizeFirmwareRaw`）。
+- **[证]** 新版 `libjsapi_panet.so` 暴露 `apiVersion() -> 2`（支持 POST body + 自定义请求头）；旧版 `.so`
+  没有该方法、只认 query。H3C 适配器用 `net.js canSendPostBody()` 探测：新库/固件通道走 body-only，
+  旧库首次即 query+body 双写（不做"失败后重放 POST"）。
 
 ### 12.5 证据文件
 
@@ -854,4 +859,23 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - 早前 **1.1.9**（旧基线 fork，H3C 协议与 `header`/`data` 修复相同）也在 RK 上实网成功，日志见本机
   `_work/rk-1215-before-reinstall.log`（不入库）。
 - 说明：真机日志/截图按隐私要求不入库；需要可由维护者在校园网按上述步骤复核。
+
+### 12.7 第二轮审查修复（CodeRabbit，2026-12-15）
+
+- **页面会话贯穿**：`/portal/` 的 302+`Set-Cookie` 合并进会话，模板页、查询变体、备用页请求都带当前
+  `Cookie`（原生通道没有 Cookie jar）；相对 `Location: templatePage/...` 按当前页面 URL（`/portal/`）
+  解析；备用页只接受 2xx（404 长正文不再被当登录页）；备用页的隐藏域与配置写入 `state`，空 `/portal/`
+  响应不再覆盖已发现配置；`loadConf`、登录与重试统一复用 `fetchPortalPage` 的结果。
+- **验证码**：每次登录先清空 `state.captcha`；`gvi` 获取失败直接明确报错，不提交旧 `coded`；登录 POST
+  只发一次，不自动重试/重放。
+- **心跳**：只有明确 `0`/`"0"` 才免心跳；空串、非法文本、负数记为未知（`-1`）照常保活；
+  `portalLink` 里的无效周期不覆盖顶层有效值。
+- **日志脱敏**：`diagResp` 不再记录 `Set-Cookie` 值（只记"存在,已脱敏"）；账号打码。
+- **传输层**：`_fwOnly` 只在固件回退真正成功后生效（回退失败保持原生通道）；回退结果除非空 body 外，
+  也接受 204 空响应与带 `Location` 的空 3xx；`describeTransport()` / `backendStatus()` 反映实际通道；
+  旧 `.so` 由 `apiVersion` 能力探测选择首次双写，不重放 POST。
+- **存储（#11 范围，随本 PR 一并修）**：保留 `account_rev` 水位作为下次写入 rev 的下限（水位过滤后不再
+  从 1 重编号）；`kvRead` 区分"确认缺失"与"读取失败/超时"（`unknown` 不能当干净）；`kvRemove` 回读失败
+  不判成功；`store.js` 在文件写成功后恢复对后备 KV（`system_kv`/顶层 storage）的镜像写。
+- **测试**：离线用例增至 100+（`h3c-imc` 36、`backend-fallback` 24、`storage-consistency` 19 等）。
 

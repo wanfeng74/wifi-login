@@ -90,8 +90,10 @@ var api = createStore({
       } catch (e) {}
     }
     if (fileOk) {
-      /* 原生文件写成功即完成副本更新。固件键值是权威源, 由 store-core 负责写,
-         这里不再重复写一遍(同一份数据写两次没有必要)。 */
+      /* 原生文件写成功即完成副本更新。但 store-core 只探测 $falcon.jsapi.storage,
+       * 若设备只有后备 KV ($jsapi.system_kv / 全局 system_kv / 顶层 storage 方法),
+       * 这里必须镜像写一份到固件 KV —— 否则文件丢失后会读到旧 KV 里的旧账号 (CodeRabbit)。 */
+      try { await kvSet(ACCOUNT_KEY, text) } catch (e) {}
       return true
     }
     /*

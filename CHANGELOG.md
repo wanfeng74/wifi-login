@@ -4,6 +4,30 @@
 
 ---
 
+## [1.2.4] - 2026-12-15
+
+按第二轮 CodeRabbit 审查（PR #12）修复，同时修掉 #11 范围内的存储边界问题。
+
+### Fixed — H3C 适配器 / 传输
+- **页面会话贯穿**：`/portal/` 的 302+`Set-Cookie` 合并进会话，模板页/查询变体/备用页请求都带当前 `Cookie`；相对 `Location: templatePage/...` 按当前页面 URL（`/portal/`）解析；备用页只接受 2xx（404 长正文不再当登录页）；备用页隐藏域/配置写入 `state`，空 `/portal/` 不覆盖已发现配置；`loadConf`、登录与重试统一复用 `fetchPortalPage`。
+- **验证码**：每次登录先清空 `state.captcha`；`gvi` 获取失败明确报错、不提交旧 `coded`；登录 POST 只发一次，不自动重试/重放。
+- **心跳**：只有明确 `0`/`"0"` 才免心跳；空串/非法/负数记为未知（`-1`）照常保活；`portalLink` 无效周期不覆盖顶层有效值。
+- **日志脱敏**：`diagResp` 不记录 `Set-Cookie` 值（只记存在性）；`htmlErrorInfo` 继续解 Base64 内的百分号编码。
+- **传输层**：只有固件回退真正成功后才切换（`_fwOnly`），回退失败/固件不存在时保留原生通道；回退结果接受 204 空响应与带 `Location` 的空 3xx；`describeTransport()` / `backendStatus()` 反映实际通道。
+- **登录 body-only + 旧 `.so` 兼容**：`canSendPostBody()` 探测新原生库 `apiVersion()=2`；旧 `.so`（无此方法）首次即 query+body 双写，不再靠"失败后重放 POST"。
+
+### Fixed — 存储（#11 范围）
+- 保留 `account_rev` 水位作为写入 rev 下限：所有副本被水位过滤后，新保存仍得到高于水位的 rev（不再从 1 重编号而输给恢复的旧副本）。
+- `kvRead` 区分"确认缺失"与"读取失败/超时"（`unknown`）；后者的写入/清理不再被当成干净。
+- `kvRemove` 删除后的回读失败不再当成"已删除"。
+- `store.js` 在原生文件写成功后恢复对后备 KV（`$jsapi.system_kv` / 全局 `system_kv` / 顶层 storage）的镜像写。
+
+### Native
+- `panet` 新增 `apiVersion()`（=2，表示 `request` 支持 POST body + 自定义请求头）。
+
+### Tests
+- 离线测试扩充到 105 项：`h3c-imc 36` + `backend-fallback 24` + `storage-consistency 19` + `firmware-runtime 15` + `multi-device 11`；覆盖 302 Cookie 贯穿、相对 templatePage、备用页 404 跳过/配置保留、gvi 失败不提交、心跳无效周期、Set-Cookie 脱敏、回退失败不禁用原生、204/3xx 回退、能力探测、水位下限、异步 KV 读失败等。
+
 ## [1.2.3] - 2026-12-15
 
 审查补齐（#9 审查 M6/M7/M8/M9）。
