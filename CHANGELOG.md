@@ -4,6 +4,12 @@
 
 ---
 
+## [1.2.1] - 2026-12-15
+
+### Fixed
+- **恢复 panet「200 空 body」的幂等回退**：1.2.0 沿用 #10/#11 的回退策略，只在 panet 抛错时才走固件通道；但真机校园网 iMC 动态页实测 panet 返回的是 `status=200 len=0`（不抛错），导致门户页为空（manual）、无法登录。现在 GET/HEAD/OPTIONS 遇到 200 空 body 会再用固件通道试一次（拿到非空响应才采用）；POST 等有副作用请求仍**不重放**。
+- 新增 `backend-fallback` 两条用例（GET 空 body 回退 / POST 空 body 不重放）。
+
 ## [1.2.0] - 2026-12-15
 
 基于上游 `fix/cvi-runtime-parity`（#11）分支重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。

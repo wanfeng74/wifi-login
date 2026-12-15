@@ -218,6 +218,40 @@ await test('固件返回中文时 body 不乱码 (UTF-8 还原)', async () => {
   assert.match(r.stdout, /ok/)
 })
 
+await test('GET 原生返回 200 空 body 时可回退固件通道 (校园网 iMC 实测场景)', async () => {
+  const r = await runNet(`
+    let fwCalls = 0
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; return { result: 'real-page-html' } } } } }
+    globalThis.Panet = function () {
+      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+    }
+    const { request } = await import('${NET_URL}')
+    const res = await request({ url: 'http://portal.test/', method: 'GET', timeout: 5 })
+    if (fwCalls !== 1) { console.error('固件调用次数=' + fwCalls); process.exit(1) }
+    if (!res.text || res.text.indexOf('real-page-html') < 0) { console.error('body=' + JSON.stringify(res.text)); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('POST 原生返回 200 空 body 时【不重放】固件通道', async () => {
+  const r = await runNet(`
+    let fwCalls = 0
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; return { result: 'x' } } } } }
+    globalThis.Panet = function () {
+      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+    }
+    const { request } = await import('${NET_URL}')
+    const res = await request({ url: 'http://portal.test/', method: 'POST', timeout: 5, body: 'userPwd=secret' })
+    if (fwCalls !== 0) { console.error('固件被重放 ' + fwCalls + ' 次'); process.exit(1) }
+    if (res.statusCode !== 200) { console.error('status=' + res.statusCode); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
 /* ---- 汇总 ---- */
 
 console.log('')

@@ -188,6 +188,25 @@ var request = createRequest(async function (ctx) {
       var fb = await fwRequest(ctx)
       return normalizeFirmwareRaw(fb, ctx.maxBytes)
     }
+    /*
+     * panet 返回 200 但 body 为空 (真机校园网 iMC 动态页实测出现过): 对幂等方法
+     * 再用固件通道试一次, 拿到非空响应就采用; 非幂等(POST 等)不重放, 避免重复提交凭据。
+     */
+    if (res && isIdempotent(ctx.method)) {
+      var emptyBody = (res.statusCode === 200 || res.statusCode === 0) && (!res.body || String(res.body).length === 0)
+      if (emptyBody && !expired()) {
+        try {
+          var fb2 = await fwRequest(ctx)
+          var norm2 = normalizeFirmwareRaw(fb2, ctx.maxBytes)
+          if (norm2 && norm2.body && norm2.body.length > 0) {
+            try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl)') } catch (e1) {}
+            return norm2
+          }
+        } catch (e3) {
+          try { log('网络', 'jsapi.http 回退失败: ' + ((e3 && e3.message) || e3)) } catch (e4) {}
+        }
+      }
+    }
     return {
       statusCode: res && res.statusCode,
       headers: res && res.headers,
