@@ -102,7 +102,14 @@ function startServer() {
       }
 
       if (req.method === 'POST' && url.pathname === '/portal/pws' && url.searchParams.get('t') === 'li') {
-        const form = Object.assign(decodeForm(url.search.replace(/^\?/, '')), decodeForm(body))
+        /* legacy 模式模拟旧 .so: 只发 query, 忽略 body; query 没参数时返回 HTML 错误页 */
+        const legacy = mockMode === 'legacy'
+        const form = legacy
+          ? decodeForm(url.search.replace(/^\?/, ''))
+          : Object.assign(decodeForm(url.search.replace(/^\?/, '')), decodeForm(body))
+        if (legacy && !form.userName) {
+          return send(200, '<html><head><title>参数错误</title></head><body>缺少参数 userName</body></html>')
+        }
         if (!/JSESSIONID=abc123/.test(cookie)) {
           return send(200, encPayload({ errorNumber: '-1', e_c: 'err', e_d: 'err', err: 'no session' }))
         }
@@ -342,13 +349,11 @@ test('login: 参数/编码/头/会话 Cookie 全对, 返回成功并解析心跳
   const calls = captured.slice(before)
   const loginCall = calls.find((c) => c.method === 'POST' && c.path === '/portal/pws' && /t=li/.test(c.search))
   assert.ok(loginCall, '应发出 pws?t=li')
-  // query 里也要有参数 (兼容旧 .so 只发 query)
-  assert.match(loginCall.search, /userName=20230101/)
-  assert.ok(
-    loginCall.search.includes('userPwd=' + encodeURIComponent(Buffer.from('p@ss+word', 'utf8').toString('base64'))),
-    'query 中的 userPwd 应为 URL 编码后的 base64: ' + loginCall.search
-  )
-  // body 里同样有表单参数
+  /* 审查 M7: 登录默认只把表单放 body, URL 只有 t=li&ifEmailAuth=false, 账号密码不进 query */
+  assert.match(loginCall.search, /t=li/)
+  assert.ok(!/userName=/.test(loginCall.search), '登录 URL 不应带账号: ' + loginCall.search)
+  assert.ok(!/userPwd=/.test(loginCall.search), '登录 URL 不应带密码: ' + loginCall.search)
+  // body 里有完整表单参数
   const form = decodeForm(loginCall.body)
   assert.equal(form.userName, '20230101')
   assert.equal(form.userPwd, Buffer.from('p@ss+word', 'utf8').toString('base64'))
@@ -520,6 +525,24 @@ test('errorNumber=-1 明确业务错误不重试', async () => {
   assert.match(r.msg, /密码/)
   const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
   assert.equal(posts.length, 1, '明确错误不应重试: ' + posts.length)
+})
+
+test('login: 旧 .so 只发 query 时, 首次 body-only 失败后重试降级 query 双写', async () => {
+  mockMode = 'legacy'
+  try {
+    const state = {}
+    await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    const before = captured.length
+    const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(r.ok, true)
+    const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
+    assert.equal(posts.length, 2, '应重试一次: ' + posts.length)
+    assert.ok(!/userPwd=/.test(posts[0].search), '首次不应带 query 密码: ' + posts[0].search)
+    assert.match(posts[1].search, /userPwd=/, '重试应带 query 密码: ' + posts[1].search)
+    assert.equal(decodeForm(posts[1].body).userName, '20230101')
+  } finally {
+    mockMode = 'normal'
+  }
 })
 
 test('loadConf: 门户页空 -> manual (不提供表单)', async () => {

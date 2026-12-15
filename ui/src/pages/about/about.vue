@@ -23,6 +23,7 @@
 
       <text class="about-section">项目状态</text>
       <text class="about-row">· 由于学业压力，本项目自 1.1.6 起暂停开发，不再承诺持续维护或持续适配新固件</text>
+      <text class="about-row">· 1.2.x 由社区 fork 维护：H3C iMC 登录移植、RK/CVI 固件 HTTP 修复（见 CHANGELOG）</text>
       <text class="about-row">· 现有源码按现状保留，欢迎 Fork 后自行编译并发起更新</text>
       <text class="about-row">· 仓库会酌情受理部分 PR，不保证全部接受或固定回复时间</text>
       <text class="about-row">· 若项目对你有帮助，欢迎 Star 仓库</text>

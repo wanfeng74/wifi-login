@@ -654,9 +654,10 @@ async function fetchPortalPage(serverBase, p, state) {
   if (!variants.length) variants.push({ mode: 'none', url: appRoot })
 
   var chosen = null
+  var pageStart = Date.now()
   for (var i = 0; i < variants.length; i++) {
     var v = variants[i]
-    var res = await send({ url: v.url, timeout: 8, headers: pageHeaders })
+    var res = await send({ url: v.url, timeout: 6, headers: pageHeaders })
     if (!res.ok) {
       diag('取门户页失败 变体=' + v.mode + ' url=' + v.url + ' err=' + (res.error || '-'))
       continue
@@ -690,16 +691,21 @@ async function fetchPortalPage(serverBase, p, state) {
   }
   if (tplPath) {
     var tplUrl = absoluteUrl(serverBase, tplPath)
-    var tres = await send({ url: tplUrl, timeout: 8, headers: pageHeaders })
-    if (tres.ok && (tres.text || '').length >= 32) {
-      page = tres.text
-      res2 = tres
-      usedUrl = tplUrl
-      cookie = mergeCookie(cookie, cookiesFrom(tres))
-      diag('取登录页成功 len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
+    /* 审查 M9: probe 会串行调多个适配器, 这里限制登录页取回的时间预算 */
+    if (Date.now() - pageStart > 10000) {
+      diag('取登录页跳过(已超过时间预算): ' + tplUrl.slice(0, 80))
     } else {
-      diag('取登录页失败 url=' + tplUrl + ' status=' + ((tres && tres.statusCode) || 0) + ' len=' + ((tres && tres.text) || '').length)
-      diagResp('登录页异常响应', tres)
+      var tres = await send({ url: tplUrl, timeout: 6, headers: pageHeaders })
+      if (tres.ok && (tres.text || '').length >= 32) {
+        page = tres.text
+        res2 = tres
+        usedUrl = tplUrl
+        cookie = mergeCookie(cookie, cookiesFrom(tres))
+        diag('取登录页成功 len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
+      } else {
+        diag('取登录页失败 url=' + tplUrl + ' status=' + ((tres && tres.statusCode) || 0) + ' len=' + ((tres && tres.text) || '').length)
+        diagResp('登录页异常响应', tres)
+      }
     }
   }
 
@@ -890,9 +896,15 @@ async function tryAltPortalPages(serverBase, p, state) {
   var q = portalQuery(p)
   var suffix = enc(q) ? '?' + enc(q) : ''
   var root = appRootOf(serverBase)
+  var altStart = Date.now()
   for (var i = 0; i < paths.length; i++) {
+    /* 审查 M9: 备用页最多再花 6s, 避免检测/取配置拖到几十秒 */
+    if (Date.now() - altStart > 6000) {
+      diag('备用门户页跳过(已超过时间预算)')
+      break
+    }
     var url = root + paths[i] + suffix
-    var res = await send({ url: url, timeout: 3 })
+    var res = await send({ url: url, timeout: 2 })
     if (!res || !res.ok) {
       diag('备用门户页失败: ' + paths[i] + ' err=' + ((res && res.error) || '-'))
       continue
@@ -962,14 +974,19 @@ async function login(serverBase, o) {
   var cap = await fetchGvi(serverBase, state)
   if (cap && state) state.captcha = cap
 
-  var post = async function () {
+  /*
+   * 审查 M7: 登录默认只把表单放 body (与浏览器 HAR 一致: URL 只有 t=li&ifEmailAuth=false,
+   * 密码不进 URL / 访问日志)。legacyQuery=true 只在重试时启用: 兼容只发 query 的旧 .so,
+   * 首次 body-only 失败(空响应/HTML 错误页)后降级为 query+body 双写。
+   */
+  var post = async function (legacyQuery) {
     var params = loginParams(serverBase, o, state)
     var query = enc(params)
     var appRoot = appRootOf(serverBase)
-    var url = appRoot + 'pws?t=li&ifEmailAuth=false' + (query ? '&' + query : '')
+    var url = appRoot + 'pws?t=li&ifEmailAuth=false' + (legacyQuery && query ? '&' + query : '')
     var headers = headersFor(state, serverBase, (o && o.username) || '')
     diag(
-      '登录 POST pws?t=li' +
+      '登录 POST pws?t=li' + (legacyQuery ? '(query兼容)' : '') +
         ' user=' + maskUser(params.userName) +
         ' ip=' + (params.userip || '-') +
         ' proxy=' + (params.portalProxyIP || '-') + ':' + (params.portalProxyPort || '-') +
@@ -1000,21 +1017,23 @@ async function login(serverBase, o) {
     return { netFail: false, res: res, json: json }
   }
 
-  var out = await post()
+  var out = await post(false)
   var json = out.json
 
   /*
-   * 只在网络失败 / 空响应 / 解码失败时重试一次; 明确的业务错误(含 HTML 错误页)不重试。
+   * 重试一次: 网络失败 / 空响应 / 解码失败 / HTML 错误页。
+   * HTML 错误页也重试, 是因为旧 .so 只发 query 时首次 body-only 会被服务器拒成错误页;
+   * 第二次改用 legacy query 双写, 若真是业务错误页则会再次返回并给出原因。
+   * 明确的 JSON 业务错误(errorNumber/63032 等)不重试。
    * 重试前重新取门户页与 gvi: valCodeD(coded) 是一次性的, 复用旧值重试几乎必失败。
    */
-  var he0 = json ? '' : htmlErrorInfo(out.res && out.res.text)
-  var retriable = out.netFail || (!json && !he0)
+  var retriable = out.netFail || !json
   if (retriable) {
     var again = await fetchPortalPage(serverBase, p, state)
     if (again.ok) {
       var cap2 = await fetchGvi(serverBase, state)
       if (cap2 && state) state.captcha = cap2
-      out = await post()
+      out = await post(true)
       json = out.json
     }
   }

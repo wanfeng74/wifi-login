@@ -273,12 +273,14 @@ POST {appRootUrl}pws?t=lo      (表单字段版本差异见 §5)
   不要猜。本仓库已有 `ui/src/services/aes.js` (AES-128-ECB) 可复用, 但**没有证据**表明
   iMC 用 AES-128-ECB 处理 `userPwd`。
 
-### 2.5 `t=li` 的 query 与 body 双写
+### 2.5 `t=li` 的 body 与旧 `.so` 的 query 降级
 
-- **[证]** 心跳 `doHeartBeat.jsp` 的参数放在 query 也能成功 (TUN)。
-- **[推]** 登录 `pws?t=li` 同理可能接受 query 参数 (iMC 门户是 Java 应用, `getParameter`
-  会合并 query 与 body)。工作区实现把登录参数**同时**放 query 和 body, 目的:
-  让“只发 query 的旧版 `libjsapi_panet.so`”也有机会成功。**这是待真机验证的兼容策略**, 不是协议事实。
+- **[证]** 浏览器 HAR 里登录请求 URL 只有 `pws?t=li&ifEmailAuth=false`，32 个表单字段**全部在
+  `application/x-www-form-urlencoded` body 里**，密码不进 URL / 访问日志。
+- 实现默认 **body-only**（`userPwd` 不再出现在 query）。仅当首次 POST 失败（网络失败 / 空响应 /
+  解码失败 / HTML 错误页）时，重试会改用 **query+body 双写**：兼容只发 query 的旧版
+  `libjsapi_panet.so`（旧 `.so` 会忽略 body，服务器返回缺参错误页）。重试前会重新取门户页与 `gvi`。
+- 心跳 `doHeartBeat.jsp` 仍保持 query+body 双写（参数不含密码；旧 `.so` 兼容），见 §4.3。
 
 ---
 
@@ -657,13 +659,13 @@ curl -s "http://10.65.x.x:8080/portal/pws?t=lo" \
    `portalProxyIP` 回退门户 host 而不是本机 IP; `portalProxyPort` 回退 `50200`。
 3. **不再依据页面在线标志判已在线**: 在线标志只写日志 (`pageLooksOnline` 仅用于诊断),
    `loadConf` 只返回 `ready`/`manual`, 不隐藏登录表单 (§3.6-2 / §7-7, 规避 v1.1.3 同类事故)。
-4. 心跳: 按 `heartBeatCyc*0.6` 节流; 参数 **query+body 双写** (兼容旧 `.so`);
+4. 心跳: 按周期一半节流 (`heartBeatCyc*0.5`, 框架 30s 调一次, 留余量); 参数 **query+body 双写** (兼容旧 `.so`);
    `Referer` 带
    `page/online_heartBeat.jsp?pl=<portalLink>&custompath=&uamInitCustom=0&uamInitLogo=H3C`;
    `Cookie` 带 `hello1=<账号>`; body 含 `e_d=`; 成功恒返回 `stat:0`;
    失败**连续 3 次**才清 `state.hb` (单次网络抖动不清, 与 §4.5 一致) (§4.3~§4.5)。
 5. `logout()` 走 `POST pws?t=lo`; 失败只提示不阻断; `errorNumber=7 → ok` 仍是 **[推]** (§5.1)。
-6. 登录参数 **query+body 双写**, 密码 `base64` 后再 URL 编码; `usermac` 发送空值
+6. 登录参数**只放 body**（与 HAR 一致，密码不进 URL）；首次失败重试时降级为 query+body 双写以兼容旧 `.so`；密码 `base64` 后再 URL 编码; `usermac` 发送空值
    (未使用 `"null"` 字面量, 待真网对比, §2.1)。
 7. 诊断日志写入 `wifi.log`: `[H3C] 取门户页 … / 登录 POST pws?t=li … / 登录返回 … errorNumber=… /
    心跳失败 … / 下线返回 …`, 可按 §7 逐项取证。
@@ -806,7 +808,8 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - **[证]** Cookie `hello1` 是 JS `escape()` 风格：中文账号 `孙颖` → `hello1=%u5B59%u9896; hello2=false`
   （不是 UTF-8 百分号编码）；`i_p_c_un` 同理。
 - **[证]** 登录表单共 32 个字段（含 `userName`、`userPwd=base64(密码)`、`isSavePwd=on`、
-  `serviceTypeHIDE`、`usermac=null` 等），参数同时放在 query 与 body（query 双写兼容只发 query 的旧 `.so`）。
+  `serviceTypeHIDE`、`usermac=null` 等），全部在 body；URL 只有 `t=li&ifEmailAuth=false`。
+  适配器默认 body-only，仅首次失败重试时降级 query+body 双写以兼容只发 query 的旧 `.so`。
 
 ### 12.3 登录成功响应与心跳
 

@@ -195,6 +195,13 @@ export default {
     },
   },
   methods: {
+    /* 日志账号打码: 不把明文用户名写进落盘日志 (审查 M6) */
+    maskUser(name) {
+      var s = String(name == null ? '' : name)
+      if (!s) return '无'
+      if (s.length <= 1) return '*'
+      return s.charAt(0) + '***' + (s.length > 2 ? s.charAt(s.length - 1) : '')
+    },
     onShow() {
       this.refreshViewport()
       /* 兼容性: 启动检测已在 app.js 跑过, 这里只取结果; 未出结果就不显示 */
@@ -282,7 +289,7 @@ export default {
         /* 服务器是否属于当前 WiFi: 换网络时不能用上一个网络的门户服务器 (见 store.loadAccount) */
         self._serverTrusted = acc.trusted === true
         self._rememberedAdapter = acc.adapter || '' // 该 WiFi 上次成功登录用的适配器
-        log('配置', 'wifi=' + (self._ssid || '(未知)') + ' 已存账号=' + (acc.username || '无'))
+        log('配置', 'wifi=' + (self._ssid || '(未知)') + ' 已存账号=' + (acc.username ? self.maskUser(acc.username) : '无'))
         self.refreshSavedAccounts()
         self.runCheck()
       })
@@ -1126,7 +1133,7 @@ export default {
       }
       this.logging = true
       var gen = (this._gen = (this._gen || 0) + 1)
-      log('登录', 'user=' + this.username + ' server=' + this.serverBase + ' adapter=' + adapter.id + ' remember=' + this.remember)
+      log('登录', 'user=' + this.maskUser(this.username) + ' server=' + this.serverBase + ' adapter=' + adapter.id + ' remember=' + this.remember)
       this.setMsg('正在认证…', 'info')
       var res = await adapter.login(this.serverBase, {
         params: this._params,
