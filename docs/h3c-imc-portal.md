@@ -772,3 +772,71 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - 门户识别: [`ui/src/services/detect.js`](../ui/src/services/detect.js)
 - 本协议适配器: [`ui/src/services/portal-adapters/h3c-imc.js`](../ui/src/services/portal-adapters/h3c-imc.js)
 - 心跳驱动的框架逻辑: [`ui/src/pages/index/index.vue`](../ui/src/pages/index/index.vue) (`startHeartbeat` / `_keepAlive`)
+
+---
+
+## 12. 真机 HAR 实测补充 (2026-12)
+
+> 以下内容来自目标校园网未认证设备在浏览器中完整登录的 HAR 抓包（Portal 页面 94 KB、gvi、登录
+> POST、成功页 `loginSucc.jsp`），以及两支真机（RK Y02-1 aarch64、CVI/X5 cv1826 armv7）的
+> `$falcon.jsapi.http` 实测。证据等级：[证] 真机 HAR / 真机日志直接观测。
+
+### 12.1 真实登录页是 templatePage, 不是 `/portal/`
+
+- **[证]** 浏览器被劫持后实际打开的登录页是
+  `/portal/templatePage/<id>/login_custom.jsp?userip=…&userurl=…`（本环境 `<id>=20230531095629556`）；
+  `/portal/` 直接请求只返回 302 或空体。
+- **[证]** 登录页 HTML 里的隐藏域就是登录表单配置：`customPageId=110`、`portalProxyIP`、
+  `portalProxyPort=50200`、`pageType=0`、`pwdMode=0`、`dcPwdNeedEncrypt=1`、
+  `assignIpType=0`、`appRootUrl=http://<portal>/portal/`、`userip`、`userurl`、`usermac=null`、
+  `entrance=null`、`language=Chinese`、`valcode_showonlypwderr=0` 等。
+- 适配器先取 `/portal/?…`，从响应体或 302 `Location` 提取 templatePage 路径；**只接受与门户同 host 的
+  地址**（防跨站 SSRF），再取真实登录页并解析隐藏域。
+
+### 12.2 验证码 `pws?t=gvi` 与登录表单
+
+- **[证]** 页面加载后 `POST /portal/pws?t=gvi&regCodeType=0`，响应为 base64(percent JSON)：
+  `{"codeT":"0","coded":"<base64>","valImgUrl":"/portal/validateImg/…","codeTime":"…",
+  "vCode":"<4 位>","errorNumber":"1"}`。
+- **[证]** 真实登录 POST 表单里 **`valCode=` 为空**，而 **`valCodeD=<gvi 返回的 coded>`**（该 coded 一次性）。
+  页面上的 `vCode` 只用于前端校验输入，不提交。
+- **[证]** `pws` 接口是 jQuery AJAX：请求头必须带 `X-Requested-With: XMLHttpRequest`、
+  `Accept: text/plain, */*; q=0.01`、`Content-Type: application/x-www-form-urlencoded; charset=UTF-8`、
+  `Origin`、`Referer`（真实登录页 URL）。
+- **[证]** Cookie `hello1` 是 JS `escape()` 风格：中文账号 `孙颖` → `hello1=%u5B59%u9896; hello2=false`
+  （不是 UTF-8 百分号编码）；`i_p_c_un` 同理。
+- **[证]** 登录表单共 32 个字段（含 `userName`、`userPwd=base64(密码)`、`isSavePwd=on`、
+  `serviceTypeHIDE`、`usermac=null` 等），参数同时放在 query 与 body（query 双写兼容只发 query 的旧 `.so`）。
+
+### 12.3 登录成功响应与心跳
+
+- **[证]** 登录 `POST pws?t=li&ifEmailAuth=false` 返回 200 + **base64(percent JSON)**（内容
+  `{"errorNumber":"1","heartBeatCyc":0,"heartBeatTimeoutMaxTime":0,
+  "userDevPort":"ershisanzhong_AC-vlan-01-0171@vlan","userStatus":99,"serialNo":-12525,
+  "ifNeedModifyPwd":false,"clientPrivateIp":"10.65.x.x","userurl":"…","usermac":null,
+  "clientLanguage":"Chinese","ifTryUsePopupWindow":true,"triggerRedirectUrl":""}`）；`errorNumber=1` 即成功。
+- **[证]** `heartBeatCyc=0`：本环境服务端不要求心跳，适配器跳过 `doHeartBeat.jsp`；字段缺失（未知）时仍按默认
+  60s 周期保活。
+- **[证]** 成功页 `loginSucc.jsp` 内嵌模板配置（如心跳页 `online_showTimer.jsp`），与登录返回语义一致。
+- 失败样例：`errorNumber=-1` + `errorDescription`（如“账号或密码错误”）；响应也可能被包成 HTML 错误页
+  （`errorPage.jsp?…errorinfo=<base64>`、`id_errorinfo`、`<title>`），适配器用 `htmlErrorInfo()` 提取原因。
+
+### 12.4 固件 `$falcon.jsapi.http` 的真实选项形态
+
+- **[证]** RK（Y02-1 / 4.34.0）与 CVI/X5（cv1826）固件同源 `HttpApiExtension::request`：
+  - 请求头只认 **`header: { "Name": "value" }` 对象**；传 `headers: ["Name: value"]` 数组会被忽略；
+  - POST 表单只认 **`data: { key: "value" }` 对象**（字符串值按 `k=v` 原样拼成
+    `application/x-www-form-urlencoded`）；传 `body` 字符串会被忽略；
+  - 成功返回 `{ result: "<响应体字符串(已按 UTF-8 解码)>" }`；204/空响应返回
+    `{ error: 3, result: { errorMessage: "… resCode:204" } }` → 必须**先判 error 再判 result**；
+  - 真机对照：只传 `headers` 数组/`body` 字符串时，mock 收到的登录表单字段全空、无 `X-Requested-With`；
+    改为 `header`/`data` 后 32 字段、Cookie、`valCodeD` 全部正确到达。
+- **[证]** 固件返回的是已解码文本，按 latin1 取字节会破坏中文（页面长度 94541→93457）；需按 UTF-8 重新编码
+  （`platform/fw-http.js` 的 `normalizeFirmwareRaw`）。
+
+### 12.5 证据文件
+
+- 目标校园网登录 HAR（含 templatePage 页面、gvi、登录 POST、成功页）：本机 `Downloads`/桌面抓包，按隐私
+  要求不入库。
+- 1:1 mock 与测试：`test/h3c-imc.test.mjs`；真机日志与截图不在仓库。
+

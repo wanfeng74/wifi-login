@@ -72,6 +72,9 @@ try {
     globalThis.$falcon = { jsapi: { http: { async request(opts) {
       calls++
       assert.equal(opts.method, 'POST')
+      /* 真机固件只认 header 对象 + data 对象; 旧字段保留兼容 */
+      assert.deepEqual(opts.header, { 'X-Test': 'value' })
+      assert.deepEqual(opts.data, { field: 'value' })
       assert.equal(opts.body, 'field=value')
       assert.deepEqual(opts.headers, ['X-Test:value'])
       return { result: '已提交' }
@@ -79,6 +82,22 @@ try {
     const res = await net.request({ url: 'http://portal.test/', method: 'POST', body: 'field=value', headers: { 'X-Test': 'value' } })
     assert.equal(calls, 1)
     assert.equal(res.text, '已提交')
+  })
+  await test('firmware request keeps encoded form values intact in data object', async () => {
+    let seen = null
+    globalThis.$falcon = { jsapi: { http: { async request(opts) {
+      seen = opts.data
+      return { result: '{"errorNumber":"1"}' }
+    } } } }
+    await net.request({
+      url: 'http://portal.test/',
+      method: 'POST',
+      headers: { 'X-Requested-With': 'XMLHttpRequest', Cookie: 'hello1=%u5B59%u9896' },
+      body: 'userName=%E5%AD%99%E9%A2%96&userPwd=dGVzdDEyMw%3D%3D&valCodeD=woIG%2F%3D%3D',
+    })
+    assert.equal(seen.userName, '%E5%AD%99%E9%A2%96')
+    assert.equal(seen.userPwd, 'dGVzdDEyMw%3D%3D')
+    assert.equal(seen.valCodeD, 'woIG%2F%3D%3D')
   })
   await test('firmware encoding honours the caller byte budget', async () => {
     const text = 'A'.repeat(1000) + '中文'

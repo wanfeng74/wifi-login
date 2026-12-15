@@ -31,7 +31,7 @@ export function httpModule() {
   }
 }
 
-/* 固件要求数组形态的 "Name:value" (对象形态会返回 url is empty / 挂起) */
+/* 固件要求数组形态的 "Name:value" (旧固件文档写法; 用于 history 字段 headers) */
 export function asHeaderLines(headers) {
   var out = []
   if (!headers) return out
@@ -46,6 +46,44 @@ export function asHeaderLines(headers) {
     out.push(k + ':' + String(v).replace(/[\r\n]+/g, ' '))
   }
   return out
+}
+
+/*
+ * 请求头对象: 真机实测 (RK 4.34.0 / Y02-1 与 X5 cv1826 两支笔) 的
+ * HttpApiExtension::request 只读 `header` 对象; 传 `headers` 数组会被直接忽略,
+ * 导致 UA / Cookie / Referer / X-Requested-With 全部丢失, 门户页/登录回空或短响应。
+ * 所以两套字段都带上: header 给真机, headers 给旧测试/旧固件兼容。
+ */
+export function headerObject(headers) {
+  var out = {}
+  if (!headers) return out
+  for (var k in headers) {
+    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue
+    var v = headers[k]
+    if (v == null) continue
+    out[k] = String(v).replace(/[\r\n]+/g, ' ')
+  }
+  return out
+}
+
+/*
+ * 表单串 -> 对象 (值保持已编码形态): 真机固件把 data 对象的 k=v 原样拼接成
+ * application/x-www-form-urlencoded, 不会再转义; 传 body 字符串会被忽略, POST 表单为空。
+ */
+export function formDataOf(body) {
+  var s = String(body == null ? '' : body)
+  if (!s) return null
+  var out = {}
+  var any = false
+  var parts = s.split('&')
+  for (var i = 0; i < parts.length; i++) {
+    var part = parts[i]
+    if (!part) continue
+    var eq = part.indexOf('=')
+    out[eq >= 0 ? part.slice(0, eq) : part] = eq >= 0 ? part.slice(eq + 1) : ''
+    any = true
+  }
+  return any ? out : null
 }
 
 /* 从固件错误串里抠出 HTTP 状态码 (如 "... resCode:204") */
@@ -91,11 +129,16 @@ export async function fwRequest(ctx) {
   if (!http) throw new Error('该机型固件未提供 $falcon.jsapi.http（无法联网认证）')
   var opts = { url: ctx.url, method: String(ctx.method || 'GET').toUpperCase(), timeout: ctx.timeout }
   var lines = asHeaderLines(ctx.headers)
-  if (lines.length) opts.headers = lines
-  if (ctx.body != null) {
-    /* 固件文档未写 POST body 字段; 同时给 body/data, 由固件取其一 */
-    opts.body = ctx.body
-    opts.data = ctx.body
+  var hobj = headerObject(ctx.headers)
+  if (lines.length) {
+    opts.headers = lines
+    opts.header = hobj
+  }
+  if (ctx.body != null && String(ctx.body).length) {
+    /* 真机固件读 data 对象 (字符串值, k=v 原样拼接); body 字符串是旧假设, 保留做兼容 */
+    opts.body = String(ctx.body)
+    var fd = formDataOf(ctx.body)
+    if (fd) opts.data = fd
   }
   var r
   try {

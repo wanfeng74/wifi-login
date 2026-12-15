@@ -4,11 +4,39 @@
 
 ---
 
-## [Unreleased]
+## [1.2.0] - 2026-12-15
 
-本轮只提交 PR，尚未合并或发布；沿用当前版本号。
+基于上游 `fix/cvi-runtime-parity`（#11）分支重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。
 
-### Fixed
+### Added — H3C iMC 登录
+- **真实登录页发现**：从 `/portal/` 的 302 `Location` 或响应体里找 `/portal/templatePage/<id>/login_custom.jsp`，取回真实登录页并解析隐藏域（`customPageId`、`portalProxyIP/Port`、`pageType`、`pwdMode`、`appRootUrl` 等）。
+- **验证码流程**：登录前 `POST /portal/pws?t=gvi&regCodeType=0` 取 `coded`；登录提交 `valCode=`（空）+ `valCodeD=coded`（真机 HAR 实测）。
+- **AJAX 头与 Cookie**：`pws` 请求补 `X-Requested-With: XMLHttpRequest`、`Accept: text/plain, */*; q=0.01`、`Referer`（真实登录页）；Cookie `hello1` 使用网页端同款 JS `escape()` 风格（中文账号 `%uXXXX`）。
+- **成功判定**：登录/下线响应解码兼容 base64(percent JSON)、纯 JSON、percent JSON、JSONP；`errorNumber=1` 判成功；`heartBeatCyc=0` 时跳过心跳，字段缺失时仍按默认周期保活。
+
+### Fixed — 固件 HTTP 传参（真机实测，RK 4.34.0 与 CVI/X5 两支笔）
+- `$falcon.jsapi.http.request` 只读 **`header` 对象**与 **`data` 对象**（字符串值按 `k=v` 原样拼表单）；原实现传 `headers` 数组 + `body` 字符串会被固件直接忽略 → 请求头全丢、POST 表单为空（门户页/登录回空或短响应）。`platform/fw-http.js` 现在同时带 `header`/`data`（保留旧字段兼容旧固件/测试）。
+- 修复 CVI 与 RK 回退通道的 204 判定（先判 `error` 再取 `result`）。
+
+### Fixed — 审查项（#9 审查）
+- 回退通道不再重放带副作用的 POST（只对幂等方法回退；沿用 #10 实现）。
+- 中文响应不再按 latin1 取字节（固件返回的已解码文本重新按 UTF-8 编码，见 #11 `normalizeFirmwareRaw`）。
+- `gvi` 响应下发的 `Set-Cookie` 合并进后续登录请求（`coded` 可能与会话绑定）。
+- `decodePayload` 的 percent-only 形态按 UTF-8 还原中文；HTML 错误页里内嵌的 JS 对象不再被误判成响应 JSON。
+- `templatePage` 地址限定与门户同 host（防跨站 SSRF）。
+- 门户页为空时返回 `manual`（不再在无法确认的服务器上直接给登录表单）。
+- 登录重试只针对网络失败/空响应/解码失败；重试前重新取门户页与 `gvi`（`valCodeD` 一次性）。
+- 心跳节流按周期一半发送（留余量）；区分 `heartBeatCyc=0`（明确免心跳）与缺失（未知，仍保活）。
+- 日志里的账号打码。
+
+### Native
+- `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出。
+
+### Tests / Docs
+- 新增 `test/h3c-imc.test.mjs`（H3C 适配器离线回归）与 `test/firmware-runtime.test.mjs` / `test/storage-consistency.test.mjs`（#11 既有）。
+- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头章节（标注 HAR 证据）。
+
+### Fixed（来自 #11）
 - **修复「记住密码」从未真正保存**：固件 storage 的文档接口是 `setStorage/getStorage`，代码却把对象形态 `setItem({key,value})` 排在首位；它调得通、不抛错、实际写空值，于是写入被误判为成功，平台文件那条路永远走不到。真机取证：`data/preferences.json` 里 `wifi_account` 为空串、没有 `wifi_account.json`、每次启动日志恒为「已存账号=无」。现改为文档签名优先 + 写入回读校验，并且读不到时回退平台文件。
 - 修复空键值把另一侧真实数据永久挡住的问题（键存在但值为空串时不再算读到数据）。
 - 修复「权威源陈旧值掩盖新文件」：键值写失败而平台文件写成功时，旧键值会让重启读到旧密码。现在会先清掉陈旧键值再报成功，清不掉则如实报失败。
