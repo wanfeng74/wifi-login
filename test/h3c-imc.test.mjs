@@ -439,12 +439,15 @@ test('queryStat: 连续 3 次失败才停止保活 (单次抖动不清 state.hb)
     state,
   })
   state.hb.serialNo = 'FAIL' // mock 服务器对该值返回 errorNumber=-1
-  state.hb.heartBeatCyc = 1 // 关闭节流 (0 表示服务器不要求心跳, 会被跳过)
+  state.hb.heartBeatCyc = 60000
+  state.hb.lastAt = 0 // 每次调用前清节流时间戳, 避免依赖毫秒时序
   const r1 = await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.equal(r1.ok, false)
   assert.ok(state.hb, '第 1 次失败不应清 hb')
+  state.hb.lastAt = 0
   await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.ok(state.hb, '第 2 次失败不应清 hb')
+  state.hb.lastAt = 0
   await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.equal(state.hb, null, '连续 3 次失败后停止保活')
 })
@@ -459,11 +462,13 @@ test('queryStat: 成功后失败计数归零', async () => {
     remember: false,
     state,
   })
-  state.hb.heartBeatCyc = 1
+  state.hb.heartBeatCyc = 60000
   state.hb.serialNo = 'FAIL'
+  state.hb.lastAt = 0
   await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.equal(state.hb.failCount, 1)
   state.hb.serialNo = '11328'
+  state.hb.lastAt = 0
   const r = await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.equal(r.ok, true)
   assert.equal(state.hb.failCount, 0)
