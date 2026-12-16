@@ -465,6 +465,74 @@ await test('when the authority has data, it wins over the platform copy', async 
   assert.deepEqual(names, ['KVNet'], '权威源有数据时不应混入平台文件里的旧内容')
 })
 
+await test('primary KV present: file write does not re-run mirror kvSet (avoids slow/hanging 2-arg setStorage)', async () => {
+  /* RK 固件 storage: 2 参 setStorage 可能很慢/不 resolve, 对象形态才可靠。
+   * store-core 已按文档签名写权威 KV (含对象形态兜底); store.js 若再无脑镜像写一遍
+   * 2 参 setStorage, 保存会被挂住 -> 登录后页面停在"正在认证…"。 */
+  let setCalls = 0
+  const values = new Map()
+  const storage = {
+    values,
+    getItem(k) { const key = typeof k === 'object' && k ? k.key : k; return values.get(key) },
+    setItem(k, v) {
+      setCalls++
+      const key = typeof k === 'object' && k ? k.key : k
+      const value = typeof k === 'object' && k && 'value' in k ? k.value : v
+      values.set(key, value)
+    },
+    removeItem(k) { const key = typeof k === 'object' && k ? k.key : k; values.delete(key) },
+  }
+  const store = await freshStore({
+    native: { readFile: async () => { throw new Error('missing') }, writeFile: async () => {}, removeFile: async () => {} },
+    firmwareStorage: storage,
+  })
+  const ok = await store.saveAccount({ username: 'u8', password: 'p8', remember: true }, 'Net8')
+  assert.equal(ok, true)
+  assert.equal(setCalls, 1, 'store-core 已写权威 KV, store.js 不应再镜像写: ' + setCalls)
+})
+
+await test('fallback KV (system_kv, no $falcon.jsapi.storage): file success still mirrors the account', async () => {
+  /* 设备只有后备 KV ($jsapi.system_kv) 时, store-core 探测不到, store.js 必须镜像写一份 */
+  let written = null
+  globalThis.$jsapi = {
+    system_kv: {
+      setItem(k, v) { written = [k, v]; return true },
+      getItem() { return null },
+    },
+  }
+  try {
+    const store = await freshStore({
+      native: { readFile: async () => { throw new Error('missing') }, writeFile: async () => {}, removeFile: async () => {} },
+      firmwareStorage: null,
+    })
+    const ok = await store.saveAccount({ username: 'u9', password: 'p9', remember: true }, 'Net9')
+    assert.equal(ok, true)
+    assert.ok(written && written[0] === 'wifi_account', '后备 KV 应收到镜像写: ' + JSON.stringify(written))
+    assert.equal(JSON.parse(written[1]).accounts.Net9.username, 'u9')
+  } finally {
+    delete globalThis.$jsapi
+  }
+})
+
+await test('firmware KV wrapper calls are bounded: hanging setStorage/getStorage do not block forever', async () => {
+  const fw = await import(pathToFileURL(path.join(tmp, 'platform/fw-store.js')).href)
+  globalThis.$falcon = { jsapi: { storage: {
+    setStorage() { return new Promise(() => {}) },
+    getStorage() { return new Promise(() => {}) },
+  } } }
+  try {
+    const t0 = Date.now()
+    const setOk = await fw.kvSet('k', 'v')
+    const getRes = await fw.kvGet('k')
+    const spent = Date.now() - t0
+    assert.equal(setOk, false, '挂起的 setStorage 不应成功')
+    assert.equal(getRes.ok, false, '挂起的 getStorage 不应成功')
+    assert.ok(spent < 6000, 'KV 调用必须有超时上限, 实际耗时 ' + spent + 'ms')
+  } finally {
+    delete globalThis.$falcon
+  }
+})
+
 delete globalThis.Panet
 delete globalThis.$falcon
 delete globalThis.$dataDir

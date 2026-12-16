@@ -879,3 +879,14 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
   不判成功；`store.js` 在文件写成功后恢复对后备 KV（`system_kv`/顶层 storage）的镜像写。
 - **测试**：离线用例增至 100+（`h3c-imc` 36、`backend-fallback` 24、`storage-consistency` 19 等）。
 
+### 12.8 1.2.5 回归修复：登录成功后页面卡在「正在认证…」（2026-12-16）
+
+- **现象**：校园网登录 POST 成功（重进应用显示已认证），但页面停在「正在认证…」，日志无 `[配置] 已记住账号`。
+- **根因**：1.2.4 按第二轮审查在 `store.js` 文件写成功后无条件 `await kvSet(ACCOUNT_KEY, text)` 镜像写 KV；
+  `fw-store.kvSet` 只尝试 2 参 `setStorage(key, value)` 且**无超时**。RK 固件 2 参 `setStorage` 可能不 resolve
+  （`store-core.kvWrite` 有 1.5s 超时 + 对象形态兜底，所以 1.2.3 保存能完成），镜像写把 `saveAccount` 挂住。
+- **修复**：`store.js` 仅在无 `$falcon.jsapi.storage` 权威源（只有后备 KV）时才镜像写；`fw-store` 的
+  `kvGet/kvSet/kvRemove` 统一 1500ms 超时；`net.js canSendPostBody()` 的 `apiVersion()` 加 800ms 超时。
+- 教训：`$falcon.jsapi.storage` 的 2 参 `setStorage` 在 RK 上不可靠（慢/不 resolve），**任何新增的固件调用都要限时**，
+  且不要把镜像写放在保存的必经路径上。
+

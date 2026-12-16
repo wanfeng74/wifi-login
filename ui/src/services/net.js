@@ -146,7 +146,29 @@ export async function canSendPostBody() {
   if (!c) return true
   if (typeof c.apiVersion === 'function') {
     try {
-      var v = await c.apiVersion()
+      /* 原生 Promise 可能不 resolve: 限时 800ms, 超时按旧库处理 (走 query 双写, 仍能登录) */
+      var v = await new Promise(function (resolve) {
+        var done = false
+        var t = setTimeout(function () {
+          if (done) return
+          done = true
+          resolve(-1)
+        }, 800)
+        Promise.resolve(c.apiVersion()).then(
+          function (x) {
+            if (done) return
+            done = true
+            clearTimeout(t)
+            resolve(x)
+          },
+          function () {
+            if (done) return
+            done = true
+            clearTimeout(t)
+            resolve(-1)
+          }
+        )
+      })
       return Number(v) >= 2
     } catch (e) {}
   }
