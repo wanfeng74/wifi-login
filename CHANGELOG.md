@@ -4,6 +4,17 @@
 
 ---
 
+## [1.2.5] - 2026-12-16
+
+### Fixed — 1.2.4 回归：登录成功后页面卡在「正在认证…」
+- **现象**：校园网登录 POST 已成功（重进应用显示已认证），但当前页面一直停在「正在认证…」，日志没有 `[配置] 已记住账号`。
+- **根因**：1.2.4 为满足"文件写成功后镜像写后备 KV"的审查意见，在 `store.js` 文件写成功分支无条件 `await kvSet(ACCOUNT_KEY, text)`；`fw-store.kvSet` 只尝试 2 参 `setStorage(key, value)` 且**没有超时**。RK 固件的 2 参 `setStorage` 可能很慢/不 resolve（`store-core` 的 `kvWrite` 有 1.5s 超时 + 对象形态兜底，所以 1.2.3 能完成保存），镜像写把 `saveAccount` 永久挂住 → 登录后流程停在保存/复查之前。
+- **修复**：
+  - `store.js` 仅在**没有权威源**（`$falcon.jsapi.storage` 不可用，即只有 `system_kv`/顶层 storage 等后备 KV）时才镜像写 KV；RK 有权威源时由 `store-core` 负责写，不再重复写 2 参 `setStorage`。
+  - `fw-store` 的 `kvGet/kvSet/kvRemove` 统一加 1500ms 超时（与 `store-core` 的 `kvTimeout` 一致），任何原生 Promise 不 resolve 都不会再挂住保存/读取。
+  - `net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时，超时按旧库处理（走 query 双写，仍能登录）。
+- **测试**：新增「权威 KV 存在时不再镜像写（setItem 只调 1 次）」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用在超时内返回」及「apiVersion 挂起 800ms 回退旧库」用例；离线共 **109 项**。
+
 ## [1.2.4] - 2026-12-15
 
 按第二轮 CodeRabbit 审查（PR #12）修复，同时修掉 #11 范围内的存储边界问题。

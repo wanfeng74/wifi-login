@@ -9,7 +9,7 @@
  */
 import { createStore } from './store-core.js'
 import { getPanet } from './platform/panet-native.js'
-import { kvGet, kvSet, kvRemove, ACCOUNT_KEY, subKey } from './platform/fw-store.js'
+import { kvGet, kvSet, kvRemove, ACCOUNT_KEY, subKey, primaryKvReady } from './platform/fw-store.js'
 
 var _storePath = null
 var _memText = ''
@@ -90,10 +90,16 @@ var api = createStore({
       } catch (e) {}
     }
     if (fileOk) {
-      /* 原生文件写成功即完成副本更新。但 store-core 只探测 $falcon.jsapi.storage,
+      /*
+       * 原生文件写成功即完成副本更新。store-core 只探测 $falcon.jsapi.storage,
        * 若设备只有后备 KV ($jsapi.system_kv / 全局 system_kv / 顶层 storage 方法),
-       * 这里必须镜像写一份到固件 KV —— 否则文件丢失后会读到旧 KV 里的旧账号 (CodeRabbit)。 */
-      try { await kvSet(ACCOUNT_KEY, text) } catch (e) {}
+       * 这里镜像写一份到固件 KV —— 否则文件丢失后会读到旧 KV 里的旧账号 (CodeRabbit)。
+       * 已有权威源时不再重复写: RK 固件的 storage 调用可能很慢/不 resolve,
+       * 之前无条件 await kvSet 会让保存挂住 (登录后页面停在"正在认证…")。
+       */
+      if (!primaryKvReady()) {
+        try { await kvSet(ACCOUNT_KEY, text) } catch (e) {}
+      }
       return true
     }
     /*

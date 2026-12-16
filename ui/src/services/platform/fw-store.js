@@ -48,10 +48,43 @@ function runtimeStorage() {
   return null
 }
 
-async function callMaybePromise(owner, fn, args) {
+/* 原生 Promise 可能永远不 resolve: 与 store-core 的 kvTimeout 一样每次调用限时,
+ * 否则 await kvSet()/kvGet() 会把登录后的保存/读取一直挂住 (页面停在"正在认证…")。 */
+function withTimeout(p, ms) {
+  return new Promise(function (resolve, reject) {
+    var done = false
+    var t = setTimeout(function () {
+      if (done) return
+      done = true
+      reject(new Error('kv timeout'))
+    }, ms || 1500)
+    Promise.resolve(p).then(
+      function (v) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        resolve(v)
+      },
+      function (e) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
+async function callMaybePromise(owner, fn, args, ms) {
   var r = fn.apply(owner, args)
-  if (r && typeof r.then === 'function') r = await r
+  if (r && typeof r.then === 'function') r = await withTimeout(r, ms || 1500)
   return r
+}
+
+/* 是否具备"权威源"($falcon.jsapi.storage): store-core 只探测这一路。
+ * 有它时 store-core 已负责写 KV, store.js 无需再镜像写一遍 (也避免重复的固件调用)。 */
+export function primaryKvReady() {
+  return !!storageNs()
 }
 
 /* 统一取值: 返回 { ok, value } */
