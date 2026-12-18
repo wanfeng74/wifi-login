@@ -192,12 +192,13 @@ function startServer() {
         if (form.userName === 'online') {
           return send(200, encPayload({ portServErrorCode: '1', portServErrorCodeDesc: '设备拒绝请求', errorNumber: '7' }))
         }
-        if (mockMode === 'cycUnknown' || mockMode === 'cycZero') {
-          /* heartBeatCyc: "" (无效) 或 0 (明确免心跳), 且 portalLink 不带周期 */
+        if (mockMode === 'cycUnknown' || mockMode === 'cycZero' || mockMode === 'cycHalf' || mockMode === 'cycHalfStr') {
+          /* heartBeatCyc: "" (无效) / 0 (明确免心跳) / 0.5 (正小数, 数值与字符串), 且 portalLink 不带周期 */
           const link = { userDevPort: 'Campus-Core_SW-vlan-00-0409@vlan', userStatus: '99', serialNo: '11328', clientLanguage: 'Chinese' }
+          const cyc = mockMode === 'cycZero' ? 0 : mockMode === 'cycHalf' ? 0.5 : mockMode === 'cycHalfStr' ? '0.5' : ''
           return send(200, encPayload({
             errorNumber: '1',
-            heartBeatCyc: mockMode === 'cycZero' ? 0 : '',
+            heartBeatCyc: cyc,
             portalLink: b64(encodeURIComponent(JSON.stringify(link))),
             userStatus: '99',
             userDevPort: 'Campus-Core_SW-vlan-00-0409@vlan',
@@ -321,7 +322,7 @@ function loadAdapter() {
     nodeRequest,
     (e) => (e && e.message ? e.message : String(e)),
     (tag, msg) => logs.push('[' + tag + '] ' + msg),
-    () => Promise.resolve(canPostBody)
+    () => Promise.resolve(typeof canPostBody === 'function' ? canPostBody() : canPostBody)
   )
 }
 
@@ -818,6 +819,43 @@ test('queryStat: heartBeatCyc 缺失(未知)仍按默认周期保活', async () 
   const r = await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
   assert.equal(r.ok, true)
   assert.equal(captured.slice(before).filter((c) => /doHeartBeat/.test(c.path)).length, 1)
+})
+
+test('heartbeat: 正小数 0.5 / "0.5" 不得取整成 0 (仍按周期保活)', async () => {
+  for (const [mode, expect] of [['cycHalf', 0.5], ['cycHalfStr', 0.5]]) {
+    mockMode = mode
+    try {
+      const state = {}
+      await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+      const lr = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+      assert.equal(lr.ok, true)
+      assert.equal(state.hb.heartBeatCyc, expect, mode + ' 应保留正小数, 实际=' + state.hb.heartBeatCyc)
+      state.hb.lastAt = 0
+      const before = captured.length
+      await A.h3cImc.queryStat(serverBase, { params: { userip: '10.65.191.226' }, state })
+      assert.equal(captured.slice(before).filter((c) => /doHeartBeat/.test(c.path)).length, 1, mode + ' 不应被当成明确免心跳')
+    } finally {
+      mockMode = 'normal'
+    }
+  }
+})
+
+test('login: apiVersion 查询延迟 (超时按新库处理) -> body-only, URL 不含 userPwd, 只发一次', async () => {
+  /* 模拟新版库 apiVersion() 很慢: canSendPostBody 超时后应返回 true -> 适配器只发 body, 不降级 query */
+  canPostBody = () => new Promise((resolve) => setTimeout(() => resolve(true), 80))
+  try {
+    const state = {}
+    await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    const before = captured.length
+    const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+    assert.equal(r.ok, true, r.msg)
+    const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
+    assert.equal(posts.length, 1, '只发一次登录 POST: ' + posts.length)
+    assert.ok(!/userPwd=/.test(posts[0].search), 'URL 不得带密码 (不能把超时当旧库): ' + posts[0].search)
+    assert.equal(decodeForm(posts[0].body).userName, '20230101')
+  } finally {
+    canPostBody = true
+  }
 })
 
 /* 归为 adapter 导出清单检查 (框架依赖这些名字) */

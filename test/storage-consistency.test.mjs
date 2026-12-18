@@ -533,6 +533,93 @@ await test('firmware KV wrapper calls are bounded: hanging setStorage/getStorage
   }
 })
 
+await test('RK fallback: old account file is preserved when native write fails and KV write fails (author blocker 1)', async () => {
+  /* 旧文件可读不可写、目录允许删除、备用 KV 又写失败 -> 不能先把旧文件删了再报失败 */
+  const files = new Map()
+  const stale = JSON.stringify({
+    version: 2, rev: 1,
+    accounts: { OldNet: { username: 'old', password: 'old', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  })
+  files.set('/data/app/wifi_account.json', stale)
+  let removeCalled = false
+  const native = {
+    readFile: async (p) => { if (!files.has(p)) throw new Error('missing'); return files.get(p) },
+    writeFile: async (p, text) => {
+      if (String(p).endsWith('wifi_account.json')) throw new Error('EACCES')
+      files.set(p, text)
+    },
+    removeFile: async (p) => { removeCalled = true; files.delete(p) },
+  }
+  /* 备用 KV 全不可写: system_kv 抛错, 且没有 $falcon.jsapi.storage */
+  globalThis.$jsapi = {
+    system_kv: {
+      getItem() { return null },
+      setItem() { throw new Error('EROFS') },
+    },
+  }
+  try {
+    const store = await freshStore({ native, firmwareStorage: null })
+    const before = await store.loadAccount('OldNet')
+    assert.equal(before.username, 'old')
+    const ok = await store.saveAccount({ username: 'new', password: 'newpw', remember: true }, 'NewNet')
+    assert.equal(ok, false, 'KV 写失败时应报保存失败')
+    assert.equal(files.get('/data/app/wifi_account.json'), stale, '旧账号文件必须原样保留 (不能先删文件再写 KV)')
+    assert.equal(removeCalled, false, 'KV 未确认持久化前不应调用 removeFile')
+  } finally {
+    delete globalThis.$jsapi
+  }
+})
+
+await test('watermark write failure is reported: save returns false and no watermark is recorded', async () => {
+  let failSub = true
+  const storage = {
+    values: new Map(),
+    getItem(k) { return this.values.get(k) },
+    setItem(k, v) {
+      if (k === 'wifi_kv_account_rev' && failSub) throw new Error('EIO')
+      this.values.set(k, v)
+      return true
+    },
+    removeItem(k) { this.values.delete(k); return true },
+  }
+  const files = new Map()
+  const native = {
+    readFile: async (p) => { if (!files.has(p)) throw new Error('missing'); return files.get(p) },
+    writeFile: async (p, text) => {
+      if (String(p).endsWith('account_rev.json')) throw new Error('EACCES')
+      files.set(p, text)
+    },
+    removeFile: async (p) => { files.delete(p) },
+  }
+  const store = await freshStore({ native, firmwareStorage: storage })
+  const ok = await store.saveAccount({ username: 'wm1', password: 'wm1', remember: true }, 'WmNet')
+  assert.equal(ok, false, '水位项写失败时不能报保存成功')
+  assert.ok(storage.values.get('wifi_account'), '账号本体本身应已写入')
+  assert.ok(!files.has('/data/app/account_rev.json'), '水位文件不应存在')
+  assert.ok(!storage.values.has('wifi_kv_account_rev'), '水位后备键不应存在')
+  /* 允许再写后, 重启能读回账号 (水位缺失但账号本体 rev=1 仍被选中) */
+  failSub = false
+  const restarted = await freshStore({ native, firmwareStorage: storage })
+  const acc = await restarted.loadAccount('WmNet')
+  assert.equal(acc.username, 'wm1')
+})
+
+await test('a get/set-only storage namespace is not authority: file save still mirrors the account', async () => {
+  /* 只有 get/set 的 $falcon.jsapi.storage 不会被 store-core 写; primaryKvReady 不能算它 */
+  const values = new Map()
+  const storage = {
+    get(k) { return values.get(k) },
+    set(k, v) { values.set(k, v); return true },
+  }
+  const store = await freshStore({ native: makeNative(), firmwareStorage: storage })
+  const ok = await store.saveAccount({ username: 'gs', password: 'gs', remember: true }, 'GsNet')
+  assert.equal(ok, true)
+  const text = values.get('wifi_account')
+  assert.ok(text, '只有 get/set 的命名空间也必须收到镜像写')
+  assert.equal(JSON.parse(text).accounts.GsNet.username, 'gs')
+})
+
 delete globalThis.Panet
 delete globalThis.$falcon
 delete globalThis.$dataDir

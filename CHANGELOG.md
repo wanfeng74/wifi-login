@@ -43,16 +43,27 @@
 ### Fixed — 1.2.5 回归修复（登录成功后页面卡在「正在认证…」）
 - **现象**：校园网登录 POST 已成功（重进应用显示已认证），但页面一直停在「正在认证…」，日志没有 `[配置] 已记住账号`。
 - **根因**：第二轮审查为"文件写成功后镜像写后备 KV"在 `store.js` 文件写成功分支无条件 `await kvSet(ACCOUNT_KEY, text)`；`fw-store.kvSet` 只尝试 2 参 `setStorage(key, value)` 且无超时。RK 固件的 2 参 `setStorage` 可能很慢/不 resolve（`store-core.kvWrite` 有 1.5s 超时 + 对象形态兜底，1.2.3 能完成保存），镜像写把 `saveAccount` 永久挂住 → 登录后流程停在保存/复查之前。
-- **修复**：`store.js` 仅在**没有权威源**（`$falcon.jsapi.storage` 不可用，只有 `system_kv`/顶层 storage 等后备 KV）时才镜像写；`fw-store` 的 `kvGet/kvSet/kvRemove` 统一加 1500ms 超时；`net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时（超时按旧库走 query 双写）。
-- **测试**：新增「权威 KV 存在时不镜像写」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用限时返回」「apiVersion 挂起回退旧库」用例；离线共 **109 项**。
+- **修复**：`store.js` 仅在**没有权威源**（`$falcon.jsapi.storage` 不可用，只有 `system_kv`/顶层 storage 等后备 KV）时才镜像写；`fw-store` 的 `kvGet/kvSet/kvRemove` 统一加 1500ms 超时；`net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时（方法存在但超时/失败仍按新库 body-only，不把密码降级进 URL）。
+- **测试**：新增「权威 KV 存在时不镜像写」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用限时返回」「apiVersion 挂起不降级 query」用例；离线共 **109 项**。
+
+### Fixed — 作者审查（xiroic-x，第三轮）
+- **阻塞 1（RK 保存失败丢旧库）**：`store.js` 原生文件写失败时改为**先写备用 KV 并回读确认**，成功后才删除旧文件；KV 写失败/回读不符时保留旧文件并返回 false；删除失败仍如实返回 false。
+- **阻塞 2（CVI 账号写失败仍报成功）**：`store-cvi.write()` 返回真实 `kvCall` 结果，只有账号本体写成功才更新 `_memText`；`store-core.write()` 的 `_memory.rev`/`_watermark` 改为账号本体确认写成后才更新；`markRevision()` 检查 `io.writeKey()` 返回值，水位未持久化时如实返回失败、不更新内存水位。顺带修复基线缺陷 `store-cvi.read()` 漏传 `KV_KEY`（`getItem(undefined)`）。
+- **阻塞 3（apiVersion 超时把密码送进 URL）**：`canSendPostBody()` 区分「旧库无 `apiVersion` 方法 → false（首次 query+body 双写）」与「有方法但超时/报错 → true（body-only 发一次，密码不进 URL）」，不再把超时当旧库；新增超时登录 URL 断言。
+- **建议**：
+  - `primaryKvReady()` 与 `store-core.falconStorage()` 判定统一（仅 `getItem/getStorage` 才算权威源；只有 `get/set` 时仍镜像写）。
+  - `parseCyc` 保留正小数：`0.5`/`"0.5"` 不再取整成 `0` 被当成「明确免心跳」；新增数值/字符串用例。
+  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`，只导出 `custom_init_jsapis`；新增构建期断言 `Panet::*` 不得出现在动态符号表。
+  - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息只放 Release 说明）。
+- **测试**：新增 `test/store-cvi.test.mjs`（CVI 账号写失败/水位不推进/重启回读）；`storage-consistency` 增加「旧文件写失败+删除成功+KV 失败保留旧文件」「水位写失败如实报错」「只有 get/set 命名空间仍镜像」；全套离线用例 **117 项**（h3c-imc 38 / backend-fallback 25 / storage-consistency 25 / store-cvi 3 / firmware-runtime 15 / multi-device 11）。
 
 ### Native
 - `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出；新增 `apiVersion()`（=2，表示支持 POST body + 自定义头）。
 
 ### Tests / Docs
-- 新增 `test/h3c-imc.test.mjs`（36 项 H3C 适配器离线回归）；`backend-fallback` 24 项；`storage-consistency` 19 项；全套离线测试 100+ 项。
-- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头 / 两轮审查修复章节（标注 HAR 证据）。
-- README/about 补充 1.2.x fork 维护说明。
+- 新增 `test/h3c-imc.test.mjs`（38 项 H3C 适配器离线回归）；`backend-fallback` 25 项；`storage-consistency` 25 项；`store-cvi` 3 项；全套离线测试 117 项。
+- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头 / 审查修复章节（标注 HAR 证据）。
+- README/about 不包含 fork 维护说明（上游界面保持中立；fork 发布信息只在 Release 说明）。
 
 ### Fixed（来自 #11）
 - **修复「记住密码」从未真正保存**：固件 storage 的文档接口是 `setStorage/getStorage`，代码却把对象形态 `setItem({key,value})` 排在首位；它调得通、不抛错、实际写空值，于是写入被误判为成功，平台文件那条路永远走不到。真机取证：`data/preferences.json` 里 `wifi_account` 为空串、没有 `wifi_account.json`、每次启动日志恒为「已存账号=无」。现改为文档签名优先 + 写入回读校验，并且读不到时回退平台文件。

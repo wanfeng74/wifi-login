@@ -1172,6 +1172,7 @@ function heartbeatInfo(json) {
 /*
  * 解析心跳周期: 只有明确 0 (数值 0 或字符串 "0") 才表示"服务端免心跳";
  * 缺失/空串/非法文本/负数一律返回 -1 (未知 -> 按默认周期保活), 不能静默停止心跳。
+ * 正小数 (如 0.5 / "0.5") 必须保留正值, 不能取整成 0 被当成"明确免心跳" (作者审查)。
  */
 function parseCyc(v) {
   if (v == null) return -1
@@ -1180,10 +1181,10 @@ function parseCyc(v) {
     if (!s) return -1
     if (s === '0') return 0
     var n = Number(s)
-    return isFinite(n) && n > 0 ? Math.floor(n) : -1
+    return isFinite(n) && n > 0 ? n : -1
   }
   var m = Number(v)
-  return isFinite(m) && m >= 0 ? Math.floor(m) : -1
+  return isFinite(m) && m >= 0 ? m : -1
 }
 
 function numOrZero(v) {

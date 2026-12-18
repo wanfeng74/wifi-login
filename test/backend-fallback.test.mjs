@@ -373,23 +373,26 @@ await test('canSendPostBody: 旧 .so 无 apiVersion -> false; 新 .so apiVersion
   }
 })
 
-await test('canSendPostBody: apiVersion 挂起时 800ms 内回退为旧库(false), 不阻塞登录', async () => {
-  const r = await runNet(`
-    globalThis.$falcon = { jsapi: { http: { request: async () => ({ result: 'x' }) } } }
-    globalThis.Panet = function () {
-      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
-      this.apiVersion = () => new Promise(() => {})
-    }
-    const { canSendPostBody } = await import('${NET_URL}')
-    const t0 = Date.now()
-    const v = await canSendPostBody()
-    const spent = Date.now() - t0
-    if (v !== false) { console.error('got ' + v); process.exit(1) }
-    if (spent > 3000) { console.error('耗时 ' + spent + 'ms'); process.exit(1) }
-    console.log('ok')
-  `)
-  assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /ok/)
+await test('canSendPostBody: apiVersion 挂起/报错时按新库处理(true), 不降级把密码放进 URL (800ms 上限)', async () => {
+  for (const impl of ['() => new Promise(() => {})', '() => Promise.reject(new Error("boom"))']) {
+    const r = await runNet(`
+      globalThis.$falcon = { jsapi: { http: { request: async () => ({ result: 'x' }) } } }
+      globalThis.Panet = function () {
+        this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+        this.apiVersion = ${impl}
+      }
+      const { canSendPostBody } = await import('${NET_URL}')
+      const t0 = Date.now()
+      const v = await canSendPostBody()
+      const spent = Date.now() - t0
+      /* 只有"没有 apiVersion 方法"的旧库才允许 false (query 双写); 方法在但超时/失败必须 true (body-only) */
+      if (v !== true) { console.error('got ' + v); process.exit(1) }
+      if (spent > 3000) { console.error('耗时 ' + spent + 'ms'); process.exit(1) }
+      console.log('ok')
+    `)
+    assert.equal(r.status, 0, impl + ': ' + r.stderr)
+    assert.match(r.stdout, /ok/)
+  }
 })
 
 /* ---- 汇总 ---- */

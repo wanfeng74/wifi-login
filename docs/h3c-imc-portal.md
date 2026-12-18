@@ -278,8 +278,9 @@ POST {appRootUrl}pws?t=lo      (表单字段版本差异见 §5)
 - **[证]** 浏览器 HAR 里登录请求 URL 只有 `pws?t=li&ifEmailAuth=false`，32 个表单字段**全部在
   `application/x-www-form-urlencoded` body 里**，密码不进 URL / 访问日志。
 - 实现按传输能力选择形态（`net.js canSendPostBody()`）：固件通道与**暴露 `apiVersion() >= 2` 的新原生库**
-  走 **body-only**；**旧版 `.so`（无 `apiVersion`，只认 query）** 首次就带 **query+body 双写**。
-  不采用"先 body-only 失败再重放 POST"的兼容方式 —— 带 `userPwd` 的 POST 可能已被服务器处理，
+  走 **body-only**；**旧版 `.so`（没有 `apiVersion` 方法，只认 query）** 首次就带 **query+body 双写**。
+  **有 `apiVersion` 方法但查询超时/报错时按新库处理（body-only 一次），不把密码降级进 URL query**
+  （作者审查 #3）。不采用"先 body-only 失败再重放 POST"的兼容方式 —— 带 `userPwd` 的 POST 可能已被服务器处理，
   登录 POST 只发一次、失败后由用户再次发起（每次登录都重新取门户页与 `gvi`）。
 - 心跳 `doHeartBeat.jsp` 仍保持 query+body 双写（参数不含密码；旧 `.so` 兼容），见 §4.3。
 
@@ -840,7 +841,8 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
   （`platform/fw-http.js` 的 `normalizeFirmwareRaw`）。
 - **[证]** 新版 `libjsapi_panet.so` 暴露 `apiVersion() -> 2`（支持 POST body + 自定义请求头）；旧版 `.so`
   没有该方法、只认 query。H3C 适配器用 `net.js canSendPostBody()` 探测：新库/固件通道走 body-only，
-  旧库首次即 query+body 双写（不做"失败后重放 POST"）。
+  旧库首次即 query+body 双写（不做"失败后重放 POST"）。**方法存在但超时/报错 → 按新库处理（body-only），
+  不降级 query**；只有"没有该方法"才算旧库。
 
 ### 12.5 证据文件
 
@@ -889,4 +891,28 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
   `kvGet/kvSet/kvRemove` 统一 1500ms 超时；`net.js canSendPostBody()` 的 `apiVersion()` 加 800ms 超时。
 - 教训：`$falcon.jsapi.storage` 的 2 参 `setStorage` 在 RK 上不可靠（慢/不 resolve），**任何新增的固件调用都要限时**，
   且不要把镜像写放在保存的必经路径上。
+
+### 12.9 第三轮审查修复（作者 xiroic-x，2026-12-18）
+
+- **阻塞 1（保存失败不能先删旧库）**：`store.js` 原生文件写失败时，先 `kvSet` 备用副本并**回读校验**，
+  成功后才 `removeFile` 旧文件；KV 写失败/回读不符 → 保留旧文件并返回 false；删除失败 → 如实返回 false。
+  新增用例：旧文件写失败 + 删除可用 + KV 失败 → 保存 false 且旧文件原样保留。
+- **阻塞 2（CVI 写失败仍报成功 / 水位乱推进）**：
+  - `store-cvi.write()` 返回真实 `kvCall` 结果，仅在账号本体写成功后更新 `_memText`；
+  - `store-core.write()` 的 `_memory.rev` / `_watermark` 改为**账号本体确认写成后**才更新；
+  - `markRevision()` 检查 `io.writeKey()` 返回值：水位未持久化时返回 false、不更新内存水位、保存如实报失败；
+  - 顺带修复基线缺陷 `store-cvi.read()` 漏传 `KV_KEY`（`getItem(undefined)`）；
+  - 新增 `test/store-cvi.test.mjs`（真正加载 `platform/store-cvi.js`）：读键正确、保存/重启回读、账号项失败、
+    水位项失败；`storage-consistency` 增加水位写失败用例。
+- **阻塞 3（apiVersion 超时不得把密码送进 URL）**：`canSendPostBody()` 三态：无方法 → false（旧库首次双写）；
+  有方法 → true（超时/报错也是 true → body-only 一次）；`apiVersion < 2` → false。新增超时登录 URL 不含
+  `userPwd` 的用例（`h3c-imc` 与 `backend-fallback`）。
+- **建议项**：
+  - `primaryKvReady()` 与 `store-core.falconStorage()` 判定一致（仅 `getItem/getStorage` 命名空间算权威源）；
+  - `parseCyc` 保留正小数（`0.5` / `"0.5"` 不再取整成 0 被当免心跳）；
+  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`（入口 `custom_init_jsapis` 已带 default visibility），
+    构建后断言 `Panet::*` 不出现在动态符号表；
+  - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息仅放 Release 说明）。
+- **测试**：离线 **117 项**（`h3c-imc 38`、`backend-fallback 25`、`storage-consistency 25`、`store-cvi 3`、
+  `firmware-runtime 15`、`multi-device 11`）。
 

@@ -134,45 +134,47 @@ export function backendStatus() {
 }
 
 /*
- * 当前传输能否发送 POST body (固件表单):
- *   - 固件通道 / 无原生库: 可以 (data 对象);
- *   - 新版原生库 (暴露 apiVersion >= 2): 可以;
- *   - 旧版 .so 只认 query: 返回 false, 适配器据此首次就带 query 双写, 不靠失败后重放。
+ * 当前传输能否发送 POST body (固件表单), 三态语义:
+ *   - 固件通道 / 无原生库: true;
+ *   - 旧版 .so (没有 apiVersion 方法, 只认 query): false → 适配器首次即 query+body 双写;
+ *   - 新版 .so (有 apiVersion 方法): true。若 apiVersion() 超时/报错, 仍按新版处理返回 true ——
+ *     不能因查询超时把密码降级进 URL query (作者审查 #3); 失败时由用户重试, 不重放 POST。
  * 由 CVI 平台层同名导出 (恒 true)。
  */
 export async function canSendPostBody() {
   if (_fwOnly) return true
   var c = await getPanet()
   if (!c) return true
-  if (typeof c.apiVersion === 'function') {
-    try {
-      /* 原生 Promise 可能不 resolve: 限时 800ms, 超时按旧库处理 (走 query 双写, 仍能登录) */
-      var v = await new Promise(function (resolve) {
-        var done = false
-        var t = setTimeout(function () {
+  if (typeof c.apiVersion !== 'function') return false
+  try {
+    /* 原生 Promise 可能不 resolve: 限时 800ms; 超时返回 true (body-only), 不降级 query */
+    var v = await new Promise(function (resolve) {
+      var done = false
+      var t = setTimeout(function () {
+        if (done) return
+        done = true
+        resolve('__timeout__')
+      }, 800)
+      Promise.resolve(c.apiVersion()).then(
+        function (x) {
           if (done) return
           done = true
-          resolve(-1)
-        }, 800)
-        Promise.resolve(c.apiVersion()).then(
-          function (x) {
-            if (done) return
-            done = true
-            clearTimeout(t)
-            resolve(x)
-          },
-          function () {
-            if (done) return
-            done = true
-            clearTimeout(t)
-            resolve(-1)
-          }
-        )
-      })
-      return Number(v) >= 2
-    } catch (e) {}
+          clearTimeout(t)
+          resolve(x)
+        },
+        function () {
+          if (done) return
+          done = true
+          clearTimeout(t)
+          resolve('__error__')
+        }
+      )
+    })
+    if (v === '__timeout__' || v === '__error__') return true
+    return Number(v) >= 2
+  } catch (e) {
+    return true
   }
-  return false
 }
 
 /* 幂等方法判定: GET/HEAD 可安全重试; POST/PUT 等有副作用, 失败不重放 */

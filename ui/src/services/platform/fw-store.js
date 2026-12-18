@@ -81,10 +81,17 @@ async function callMaybePromise(owner, fn, args, ms) {
   return r
 }
 
-/* 是否具备"权威源"($falcon.jsapi.storage): store-core 只探测这一路。
- * 有它时 store-core 已负责写 KV, store.js 无需再镜像写一遍 (也避免重复的固件调用)。 */
+/* 是否具备"权威源"($falcon.jsapi.storage): 判断条件必须与 store-core.falconStorage() 完全一致 ——
+ * 只有带 getItem 或 getStorage 的命名空间才会被 store-core 写入; 只有 get/set 的对象不算,
+ * 否则 store.js 会跳过镜像写、store-core 又不写, 两边都没写 (作者审查)。 */
 export function primaryKvReady() {
-  return !!storageNs()
+  try {
+    var f = globalThis.$falcon
+    var s = f && f.jsapi && f.jsapi.storage
+    return !!(s && (typeof s.getItem === 'function' || typeof s.getStorage === 'function'))
+  } catch (e) {
+    return false
+  }
 }
 
 /* 统一取值: 返回 { ok, value } */

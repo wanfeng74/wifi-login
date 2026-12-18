@@ -79,8 +79,10 @@ TMP_OUTPUT="$(mktemp "${OUTPUT}.tmp.XXXXXX")"
 trap 'rm -f -- "$TMP_OUTPUT"' EXIT
 
 echo "==> Compiling libjsapi_panet.so from native/panet and native/sdk"
+# -fvisibility=hidden: 只导出入口 custom_init_jsapis (JQUICK_EXPORT = default visibility);
+# 其余 C++ 符号 (如新增的 Panet::apiVersion) 不再进入动态符号表 (作者审查/CodeRabbit)。
 "$CXX" "${TOOLCHAIN_ARGS[@]}" \
-  -static-libgcc -std=c++17 -fPIC -shared -Os \
+  -static-libgcc -std=c++17 -fPIC -shared -Os -fvisibility=hidden \
   -I native/sdk/include \
   native/panet/panet.cpp "${SDK_SOURCES[@]}" \
   -o "$TMP_OUTPUT"
@@ -89,6 +91,12 @@ echo "==> Verifying architecture, exports and JSAPI signatures"
 "$READELF" -h "$TMP_OUTPUT" | grep -Eq "Class:[[:space:]]+$EXPECT_CLASS"
 "$READELF" -h "$TMP_OUTPUT" | grep -Eq "Machine:.*$EXPECT_ARCH"
 "$NM" -D --defined-only "$TMP_OUTPUT" | grep -Eq '[[:space:]]custom_init_jsapis$'
+# 入口之外不得再导出 Panet::* 等内部符号 (只导出 custom_init_jsapis 的契约)
+if "$NM" -D --defined-only "$TMP_OUTPUT" | grep -q 'Panet'; then
+  echo "error: internal Panet symbols must not be exported from libjsapi_panet.so" >&2
+  "$NM" -D --defined-only "$TMP_OUTPUT" | grep 'Panet' | head -20 >&2
+  exit 1
+fi
 "$STRINGS" "$TMP_OUTPUT" | grep -Fqx \
   "usage: request(url, method='GET', timeoutSec=8, body='', headerText='')"
 "$STRINGS" "$TMP_OUTPUT" | grep -Fqx 'usage: removeFile(path)'
