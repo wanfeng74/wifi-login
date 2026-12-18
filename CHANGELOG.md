@@ -16,7 +16,7 @@
 ### Fixed — 建议项
 - `primaryKvReady()` 与 `store-core.falconStorage()` 判定统一（只有 `getItem/getStorage` 命名空间才算权威源；只有 `get/set` 时仍镜像写）。
 - `parseCyc` 保留正小数：`0.5` / `"0.5"` 不再取整成 `0` 被当成「明确免心跳」，新增数值/字符串用例。
-- `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`（入口 `custom_init_jsapis` 已有 default visibility），构建期断言 `Panet::*` 不出现在动态符号表。
+- `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden` + 链接版本脚本 `native/panet/panet.map`：只导出入口 `custom_init_jsapis`（`-fvisibility=hidden` 仍会留下 `std::function` 模板弱符号，版本脚本是最终保证）；构建期断言动态符号表只有 `custom_init_jsapis`。
 - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息仅放 Release 说明）。
 
 ### Tests

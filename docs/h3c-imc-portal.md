@@ -910,8 +910,9 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - **建议项**：
   - `primaryKvReady()` 与 `store-core.falconStorage()` 判定一致（仅 `getItem/getStorage` 命名空间算权威源）；
   - `parseCyc` 保留正小数（`0.5` / `"0.5"` 不再取整成 0 被当免心跳）；
-  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`（入口 `custom_init_jsapis` 已带 default visibility），
-    构建后断言 `Panet::*` 不出现在动态符号表；
+  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden` + 链接版本脚本 `native/panet/panet.map`：
+    只导出入口 `custom_init_jsapis`（`-fvisibility=hidden` 仍会留下 `std::function` 模板弱符号，版本脚本才是最终保证）；
+    构建后断言动态符号表只有 `custom_init_jsapis`；
   - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息仅放 Release 说明）。
 - **测试**：离线 **117 项**（`h3c-imc 38`、`backend-fallback 25`、`storage-consistency 25`、`store-cvi 3`、
   `firmware-runtime 15`、`multi-device 11`）。

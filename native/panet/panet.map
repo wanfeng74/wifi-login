@@ -1,0 +1,11 @@
+/*
+ * libjsapi_panet.so 导出契约: 只导出 JSAPI 入口 custom_init_jsapis。
+ * 其余 C++ / 模板弱符号 (含 Panet::* 与 std::function 内部实例) 一律本地化,
+ * 避免动态符号表膨胀 (作者审查/CodeRabbit)。配合 -fvisibility=hidden 使用。
+ */
+{
+  global:
+    custom_init_jsapis;
+  local:
+    *;
+};
