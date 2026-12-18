@@ -14,13 +14,11 @@
  */
 import { createRequest, describeErr, envSsid } from './net-core.js'
 import { getPanet, backendState } from './platform/panet-native.js'
-import { fwRequest, httpModule } from './platform/fw-http.js'
+import { fwRequest, httpModule, normalizeFirmwareRaw } from './platform/fw-http.js'
 import { log } from './logger.js'
 var _toldTransport = false
-
-function client() {
-  return null
-}
+/* panet 一旦出现异常/空响应, 本次运行后续请求直接走固件通道: 既避免每请求重试, 也保证登录 POST 不会被迫重放 */
+var _fwOnly = false
 
 /* base64 -> bytes; 预建 128 项查表, 大响应体下比 indexOf 快 */
 var B64_INDEX = null
@@ -115,6 +113,7 @@ export async function systemInfo() {
  * 只能由平台层自报 —— CVI 平台层同样导出本函数(报告固件 JSAPI 通道)。 */
 export function describeTransport() {
   var st = backendState()
+  if (_fwOnly) return httpModule() ? 'falcon.jsapi.http (固件原生 JSAPI)' : ''
   if (st.nativeReady) return 'panet (自研原生库)'
   if (httpModule()) return 'falcon.jsapi.http (固件原生 JSAPI)'
   return ''
@@ -124,12 +123,57 @@ export function describeTransport() {
 export function backendStatus() {
   var st = backendState()
   var hasFw = !!httpModule()
+  var nativeReady = !_fwOnly && st.nativeReady
   return {
-    state: st.state,
-    reason: st.reason,
-    nativeReady: st.nativeReady,
+    state: _fwOnly ? 'fallback' : st.state,
+    reason: _fwOnly ? '原生通道异常，已切换到固件通道' : st.reason,
+    nativeReady: nativeReady,
     firmwareReady: hasFw,
-    usable: st.nativeReady || hasFw,
+    usable: nativeReady || hasFw,
+  }
+}
+
+/*
+ * 当前传输能否发送 POST body (固件表单), 三态语义:
+ *   - 固件通道 / 无原生库: true;
+ *   - 旧版 .so (没有 apiVersion 方法, 只认 query): false → 适配器首次即 query+body 双写;
+ *   - 新版 .so (有 apiVersion 方法): true。若 apiVersion() 超时/报错, 仍按新版处理返回 true ——
+ *     不能因查询超时把密码降级进 URL query (作者审查 #3); 失败时由用户重试, 不重放 POST。
+ * 由 CVI 平台层同名导出 (恒 true)。
+ */
+export async function canSendPostBody() {
+  if (_fwOnly) return true
+  var c = await getPanet()
+  if (!c) return true
+  if (typeof c.apiVersion !== 'function') return false
+  try {
+    /* 原生 Promise 可能不 resolve: 限时 800ms; 超时返回 true (body-only), 不降级 query */
+    var v = await new Promise(function (resolve) {
+      var done = false
+      var t = setTimeout(function () {
+        if (done) return
+        done = true
+        resolve('__timeout__')
+      }, 800)
+      Promise.resolve(c.apiVersion()).then(
+        function (x) {
+          if (done) return
+          done = true
+          clearTimeout(t)
+          resolve(x)
+        },
+        function () {
+          if (done) return
+          done = true
+          clearTimeout(t)
+          resolve('__error__')
+        }
+      )
+    })
+    if (v === '__timeout__' || v === '__error__') return true
+    return Number(v) >= 2
+  } catch (e) {
+    return true
   }
 }
 
@@ -137,6 +181,27 @@ export function backendStatus() {
 function isIdempotent(method) {
   var m = String(method || 'GET').toUpperCase()
   return m === 'GET' || m === 'HEAD' || m === 'OPTIONS'
+}
+
+/* 固件回退结果是否值得替换原生空响应: 非空 body / 204 / 带 Location 的 3xx */
+function fwFallbackUseful(raw) {
+  if (!raw) return false
+  if (raw.body && raw.body.length > 0) return true
+  var st = Number(raw.statusCode) || 0
+  if (st === 204) return true
+  if (st >= 300 && st < 400) {
+    var hs = raw.headers
+    if (hs && !Array.isArray(hs) && typeof hs === 'object') {
+      for (var k in hs) {
+        if (Object.prototype.hasOwnProperty.call(hs, k) && /^location$/i.test(k)) return true
+      }
+    } else if (hs) {
+      for (var i = 0; i < hs.length; i++) {
+        if (/^\s*location\s*:/i.test(String(hs[i]))) return true
+      }
+    }
+  }
+  return false
 }
 
 var request = createRequest(async function (ctx) {
@@ -154,7 +219,7 @@ var request = createRequest(async function (ctx) {
   function expired() {
     return Date.now() > deadline
   }
-  var c = await getPanet()
+  var c = _fwOnly ? null : await getPanet()
   if (expired()) throw new Error('请求超时（等待后端就绪已超过时限，未发出请求）')
   if (c && typeof c.request === 'function') {
     if (!_toldTransport) {
@@ -189,8 +254,33 @@ var request = createRequest(async function (ctx) {
       if (!isIdempotent(ctx.method)) throw e
       /* 切换传输通道前再查一次: 到这一步已经超时的话不能再发一次 */
       if (expired()) throw e
+      /* 只有固件回退真正成功, 才把本次运行后续请求切到固件通道;
+       * 回退失败/不存在时保持原生通道, 下次请求仍会重新尝试原生 (CodeRabbit: 不要在回退成功前禁用原生)。 */
       var fb = await fwRequest(ctx)
-      return normalizeRaw(fb)
+      _fwOnly = true
+      return normalizeFirmwareRaw(fb, ctx.maxBytes)
+    }
+    /*
+     * panet 返回 200 但 body 为空 (真机校园网 iMC 动态页实测出现过): 对幂等方法
+     * 再用固件通道试一次; 非幂等(POST 等)不重放, 避免重复提交凭据。
+     * 回退结果不能只看正文长度: 空 body 的 204 (无需认证) 与带 Location 的 3xx
+     * 重定向同样是有效响应, 不能丢弃后被原生 200 空响应覆盖。
+     */
+    if (res && isIdempotent(ctx.method)) {
+      var emptyBody = (res.statusCode === 200 || res.statusCode === 0) && (!res.body || String(res.body).length === 0)
+      if (emptyBody && !expired()) {
+        try {
+          var fb2 = await fwRequest(ctx)
+          var norm2 = normalizeFirmwareRaw(fb2, ctx.maxBytes)
+          if (fwFallbackUseful(norm2)) {
+            _fwOnly = true
+            try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl); 后续请求改走固件通道') } catch (e1) {}
+            return norm2
+          }
+        } catch (e3) {
+          try { log('网络', 'jsapi.http 回退失败: ' + ((e3 && e3.message) || e3)) } catch (e4) {}
+        }
+      }
     }
     return {
       statusCode: res && res.statusCode,
@@ -205,59 +295,9 @@ var request = createRequest(async function (ctx) {
     try { log('网络', '传输通道=falcon.jsapi.http (原生库不可用, 已降级)') } catch (e0) {}
   }
   if (expired()) throw new Error('请求超时（等待后端就绪已超过时限，未发出请求）')
-  return normalizeRaw(await fwRequest(ctx))
+  return normalizeFirmwareRaw(await fwRequest(ctx), ctx.maxBytes)
 }, 8)
 
-/* 固件通道返回的 body 可能是字符串/Uint8Array/Array, 统一成 Uint8Array */
-function normalizeRaw(raw) {
-  var b = raw && raw.body
-  var body
-  if (b == null) body = new Uint8Array(0)
-  else if (b instanceof Uint8Array) body = b
-  else if (typeof b === 'string') {
-    /* 固件返回的是【已按 UTF-8 解码的文本】, 直接按 latin1 取字节会让中文乱码。
-     * 这里自己把 JS 字符串编回 UTF-8 字节。 */
-    body = utf8Encode(b)
-  } else if (b && b.length != null) body = new Uint8Array(b)
-  else body = new Uint8Array(0)
-  return {
-    statusCode: raw && raw.statusCode,
-    headers: (raw && raw.headers) || (raw && raw.headerLines) || [],
-    body: body,
-    url: raw && raw.url,
-  }
-}
-
-/* JS 字符串 -> UTF-8 字节 (手写实现, 不依赖 TextEncoder: 部分固件没有它) */
-function utf8Encode(s) {
-  var out = []
-  for (var i = 0; i < s.length; i++) {
-    var c = s.charCodeAt(i)
-    if (c < 0x80) {
-      out.push(c)
-    } else if (c < 0x800) {
-      out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f))
-    } else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
-      /* 代理对 -> 4 字节 */
-      var c2 = s.charCodeAt(i + 1)
-      if (c2 >= 0xdc00 && c2 <= 0xdfff) {
-        var cp = 0x10000 + ((c - 0xd800) << 10) + (c2 - 0xdc00)
-        out.push(
-          0xf0 | (cp >> 18),
-          0x80 | ((cp >> 12) & 0x3f),
-          0x80 | ((cp >> 6) & 0x3f),
-          0x80 | (cp & 0x3f)
-        )
-        i++
-        continue
-      }
-      out.push(0xef, 0xbf, 0xbd) /* 落单代理 -> U+FFFD */
-    } else {
-      out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f))
-    }
-  }
-  return new Uint8Array(out)
-}
 
 export { request, describeErr }
 

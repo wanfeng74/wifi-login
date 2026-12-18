@@ -31,6 +31,9 @@ var _state = 'idle'
 var _reason = ''
 var _client = null
 var _promise = null
+var _failedAt = 0
+/* 失败后多久允许重新探测 (毫秒)。固件启动早期探测过早是常见情形。 */
+var RETRY_WINDOW_MS = 3000
 
 /* 日志出口: 由 logger.js 在自身就绪后注册 (setLogSink), 避免循环依赖 */
 function note(msg) {
@@ -131,9 +134,19 @@ function globalPanet() {
  * 获取原生客户端; 不可用时返回 null (绝不抛异常, 绝不 reject)。
  * 调用方只需 await 这个函数即可, 不必处理异常。
  */
-export function getPanet() {
+export function getPanet(force) {
   if (_state === 'ready') return Promise.resolve(_client)
-  if (_promise) return _promise
+  /*
+   * 失败后的重试窗口: 首次探测可能早于原生库真正就绪(固件还在启动、模块还没
+   * 注册好), 那时若把失败永久缓存下来, 这次运行就再也用不上原生库了 ——
+   * 明明几十毫秒后它就可用, 应用却一直降级。
+   * 因此失败状态只在一段时间内被复用, 之后允许重新探测;
+   * 正在加载中的并发调用仍然共用同一个 Promise, 不会重复 import。
+   */
+  if (_promise && !force) {
+    if (_state !== 'fallback' && _state !== 'unsupported') return _promise
+    if (Date.now() - _failedAt < RETRY_WINDOW_MS) return _promise
+  }
   _state = 'loading'
   _promise = new Promise(function (resolve) {
     var name = 'panet'
@@ -159,6 +172,7 @@ export function getPanet() {
     if (!p) {
       _state = 'unsupported'
       _reason = '当前运行时不支持动态加载原生模块'
+      _failedAt = Date.now()
       note('panet 不可用: ' + _reason + ' (降级固件通道)')
       resolve(null)
       return
@@ -176,6 +190,7 @@ export function getPanet() {
       .catch(function (e) {
         _state = 'fallback'
         _reason = (e && e.message) ? String(e.message) : String(e)
+        _failedAt = Date.now()
         note('panet 加载失败: ' + _reason + ' (降级固件通道)')
         resolve(null)
       })
@@ -193,7 +208,10 @@ export function nativeUnavailable() {
   return _state === 'fallback' || _state === 'unsupported'
 }
 
-/* 主动触发一次加载 (供启动自检调用), 返回最终状态 */
-export function probeNative() {
-  return getPanet().then(function () { return backendState() })
+/*
+ * 主动触发一次加载 (供启动自检调用), 返回最终状态。
+ * force=true 时忽略失败缓存立即重试 —— 用于"上一轮探测太早"之后的补救。
+ */
+export function probeNative(force) {
+  return getPanet(force === true).then(function () { return backendState() })
 }

@@ -273,12 +273,16 @@ POST {appRootUrl}pws?t=lo      (表单字段版本差异见 §5)
   不要猜。本仓库已有 `ui/src/services/aes.js` (AES-128-ECB) 可复用, 但**没有证据**表明
   iMC 用 AES-128-ECB 处理 `userPwd`。
 
-### 2.5 `t=li` 的 query 与 body 双写
+### 2.5 `t=li` 的 body 与旧 `.so` 的 query 双写
 
-- **[证]** 心跳 `doHeartBeat.jsp` 的参数放在 query 也能成功 (TUN)。
-- **[推]** 登录 `pws?t=li` 同理可能接受 query 参数 (iMC 门户是 Java 应用, `getParameter`
-  会合并 query 与 body)。工作区实现把登录参数**同时**放 query 和 body, 目的:
-  让“只发 query 的旧版 `libjsapi_panet.so`”也有机会成功。**这是待真机验证的兼容策略**, 不是协议事实。
+- **[证]** 浏览器 HAR 里登录请求 URL 只有 `pws?t=li&ifEmailAuth=false`，32 个表单字段**全部在
+  `application/x-www-form-urlencoded` body 里**，密码不进 URL / 访问日志。
+- 实现按传输能力选择形态（`net.js canSendPostBody()`）：固件通道与**暴露 `apiVersion() >= 2` 的新原生库**
+  走 **body-only**；**旧版 `.so`（没有 `apiVersion` 方法，只认 query）** 首次就带 **query+body 双写**。
+  **有 `apiVersion` 方法但查询超时/报错时按新库处理（body-only 一次），不把密码降级进 URL query**
+  （作者审查 #3）。不采用"先 body-only 失败再重放 POST"的兼容方式 —— 带 `userPwd` 的 POST 可能已被服务器处理，
+  登录 POST 只发一次、失败后由用户再次发起（每次登录都重新取门户页与 `gvi`）。
+- 心跳 `doHeartBeat.jsp` 仍保持 query+body 双写（参数不含密码；旧 `.so` 兼容），见 §4.3。
 
 ---
 
@@ -657,13 +661,13 @@ curl -s "http://10.65.x.x:8080/portal/pws?t=lo" \
    `portalProxyIP` 回退门户 host 而不是本机 IP; `portalProxyPort` 回退 `50200`。
 3. **不再依据页面在线标志判已在线**: 在线标志只写日志 (`pageLooksOnline` 仅用于诊断),
    `loadConf` 只返回 `ready`/`manual`, 不隐藏登录表单 (§3.6-2 / §7-7, 规避 v1.1.3 同类事故)。
-4. 心跳: 按 `heartBeatCyc*0.6` 节流; 参数 **query+body 双写** (兼容旧 `.so`);
+4. 心跳: 按周期一半节流 (`heartBeatCyc*0.5`, 框架 30s 调一次, 留余量); 参数 **query+body 双写** (兼容旧 `.so`);
    `Referer` 带
    `page/online_heartBeat.jsp?pl=<portalLink>&custompath=&uamInitCustom=0&uamInitLogo=H3C`;
    `Cookie` 带 `hello1=<账号>`; body 含 `e_d=`; 成功恒返回 `stat:0`;
    失败**连续 3 次**才清 `state.hb` (单次网络抖动不清, 与 §4.5 一致) (§4.3~§4.5)。
 5. `logout()` 走 `POST pws?t=lo`; 失败只提示不阻断; `errorNumber=7 → ok` 仍是 **[推]** (§5.1)。
-6. 登录参数 **query+body 双写**, 密码 `base64` 后再 URL 编码; `usermac` 发送空值
+6. 登录参数**只放 body**（与 HAR 一致，密码不进 URL）；旧 `.so`（无 `apiVersion`）由传输能力探测选择首次即 query+body 双写；登录 POST 只发一次、不自动重试/重放；密码 `base64` 后再 URL 编码; `usermac` 发送空值
    (未使用 `"null"` 字面量, 待真网对比, §2.1)。
 7. 诊断日志写入 `wifi.log`: `[H3C] 取门户页 … / 登录 POST pws?t=li … / 登录返回 … errorNumber=… /
    心跳失败 … / 下线返回 …`, 可按 §7 逐项取证。
@@ -772,3 +776,152 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - 门户识别: [`ui/src/services/detect.js`](../ui/src/services/detect.js)
 - 本协议适配器: [`ui/src/services/portal-adapters/h3c-imc.js`](../ui/src/services/portal-adapters/h3c-imc.js)
 - 心跳驱动的框架逻辑: [`ui/src/pages/index/index.vue`](../ui/src/pages/index/index.vue) (`startHeartbeat` / `_keepAlive`)
+
+---
+
+## 12. 真机 HAR 实测补充 (2026-12)
+
+> 以下内容来自目标校园网未认证设备在浏览器中完整登录的 HAR 抓包（Portal 页面 94 KB、gvi、登录
+> POST、成功页 `loginSucc.jsp`），以及两支真机（RK Y02-1 aarch64、CVI/X5 cv1826 armv7）的
+> `$falcon.jsapi.http` 实测。证据等级：[证] 真机 HAR / 真机日志直接观测。
+
+### 12.1 真实登录页是 templatePage, 不是 `/portal/`
+
+- **[证]** 浏览器被劫持后实际打开的登录页是
+  `/portal/templatePage/<id>/login_custom.jsp?userip=…&userurl=…`（本环境 `<id>=20230531095629556`）；
+  `/portal/` 直接请求只返回 302 或空体。
+- **[证]** 登录页 HTML 里的隐藏域就是登录表单配置：`customPageId=110`、`portalProxyIP`、
+  `portalProxyPort=50200`、`pageType=0`、`pwdMode=0`、`dcPwdNeedEncrypt=1`、
+  `assignIpType=0`、`appRootUrl=http://<portal>/portal/`、`userip`、`userurl`、`usermac=null`、
+  `entrance=null`、`language=Chinese`、`valcode_showonlypwderr=0` 等。
+- 适配器先取 `/portal/?…`，从响应体或 302 `Location` 提取 templatePage 路径；**只接受与门户同 host 的
+  地址**（防跨站 SSRF），再取真实登录页并解析隐藏域。
+
+### 12.2 验证码 `pws?t=gvi` 与登录表单
+
+- **[证]** 页面加载后 `POST /portal/pws?t=gvi&regCodeType=0`，响应为 base64(percent JSON)：
+  `{"codeT":"0","coded":"<base64>","valImgUrl":"/portal/validateImg/…","codeTime":"…",
+  "vCode":"<4 位>","errorNumber":"1"}`。
+- **[证]** 真实登录 POST 表单里 **`valCode=` 为空**，而 **`valCodeD=<gvi 返回的 coded>`**（该 coded 一次性）。
+  页面上的 `vCode` 只用于前端校验输入，不提交。
+- **[证]** `pws` 接口是 jQuery AJAX：请求头必须带 `X-Requested-With: XMLHttpRequest`、
+  `Accept: text/plain, */*; q=0.01`、`Content-Type: application/x-www-form-urlencoded; charset=UTF-8`、
+  `Origin`、`Referer`（真实登录页 URL）。
+- **[证]** Cookie `hello1` 是 JS `escape()` 风格：中文账号 `孙颖` → `hello1=%u5B59%u9896; hello2=false`
+  （不是 UTF-8 百分号编码）；`i_p_c_un` 同理。
+- **[证]** 登录表单共 32 个字段（含 `userName`、`userPwd=base64(密码)`、`isSavePwd=on`、
+  `serviceTypeHIDE`、`usermac=null` 等），全部在 body；URL 只有 `t=li&ifEmailAuth=false`。
+  适配器对固件通道/新原生库走 body-only；旧 `.so`（无 `apiVersion`）首次即 query+body 双写。
+  登录 POST 不自动重试/重放（失败后由用户再次发起，重新取门户页与 `gvi`）。
+
+### 12.3 登录成功响应与心跳
+
+- **[证]** 登录 `POST pws?t=li&ifEmailAuth=false` 返回 200 + **base64(percent JSON)**（内容
+  `{"errorNumber":"1","heartBeatCyc":0,"heartBeatTimeoutMaxTime":0,
+  "userDevPort":"ershisanzhong_AC-vlan-01-0171@vlan","userStatus":99,"serialNo":-12525,
+  "ifNeedModifyPwd":false,"clientPrivateIp":"10.65.x.x","userurl":"…","usermac":null,
+  "clientLanguage":"Chinese","ifTryUsePopupWindow":true,"triggerRedirectUrl":""}`）；`errorNumber=1` 即成功。
+- **[证]** `heartBeatCyc=0`：本环境服务端不要求心跳，适配器跳过 `doHeartBeat.jsp`；字段缺失（未知）时仍按默认
+  60s 周期保活。
+- **[证]** 成功页 `loginSucc.jsp` 内嵌模板配置（如心跳页 `online_showTimer.jsp`），与登录返回语义一致。
+- 失败样例：`errorNumber=-1` + `errorDescription`（如“账号或密码错误”）；响应也可能被包成 HTML 错误页
+  （`errorPage.jsp?…errorinfo=<base64>`、`id_errorinfo`、`<title>`），适配器用 `htmlErrorInfo()` 提取原因。
+
+### 12.4 固件 `$falcon.jsapi.http` 的真实选项形态
+
+- **[证]** RK（Y02-1 / 4.34.0）与 CVI/X5（cv1826）固件同源 `HttpApiExtension::request`：
+  - 请求头只认 **`header: { "Name": "value" }` 对象**；传 `headers: ["Name: value"]` 数组会被忽略；
+  - POST 表单只认 **`data: { key: "value" }` 对象**（字符串值按 `k=v` 原样拼成
+    `application/x-www-form-urlencoded`）；传 `body` 字符串会被忽略；
+  - 成功返回 `{ result: "<响应体字符串(已按 UTF-8 解码)>" }`；204/空响应返回
+    `{ error: 3, result: { errorMessage: "… resCode:204" } }` → 必须**先判 error 再判 result**；
+  - 真机对照：只传 `headers` 数组/`body` 字符串时，mock 收到的登录表单字段全空、无 `X-Requested-With`；
+    改为 `header`/`data` 后 32 字段、Cookie、`valCodeD` 全部正确到达。
+- **[证]** 固件返回的是已解码文本，按 latin1 取字节会破坏中文（页面长度 94541→93457）；需按 UTF-8 重新编码
+  （`platform/fw-http.js` 的 `normalizeFirmwareRaw`）。
+- **[证]** 新版 `libjsapi_panet.so` 暴露 `apiVersion() -> 2`（支持 POST body + 自定义请求头）；旧版 `.so`
+  没有该方法、只认 query。H3C 适配器用 `net.js canSendPostBody()` 探测：新库/固件通道走 body-only，
+  旧库首次即 query+body 双写（不做"失败后重放 POST"）。**方法存在但超时/报错 → 按新库处理（body-only），
+  不降级 query**；只有"没有该方法"才算旧库。
+
+### 12.5 证据文件
+
+- 目标校园网登录 HAR（含 templatePage 页面、gvi、登录 POST、成功页）：本机 `Downloads`/桌面抓包，按隐私
+  要求不入库。
+- 1:1 mock 与测试：`test/h3c-imc.test.mjs`；真机日志与截图不在仓库。
+
+### 12.6 真机验证记录（2026-12-15）
+
+- **1.2.3**（基于 #11 运行时修复的 H3C 移植构建）在校园网环境下实机验证通过：
+  - **RK**：Y02-1 / RK3562 / aarch64，PenOS 4.34.0 → 登录成功
+  - **CVI/X5**：cv1826 / armv7，IoT Miniapp 1.6.3 → 登录成功
+- 验证链路与 §12.1–12.3 一致：`/portal/` 302 → `templatePage/20230531095629556/login_custom.jsp`（约 94.8 KB，
+  `customPageId=110`）→ `gvi` 取 `coded` → 登录 POST（`valCode=` 空 + `valCodeD=coded`）→ `errorNumber=1`
+  → 复查 `free`；勾选记住密码后回读校验通过。
+- 早前 **1.1.9**（旧基线 fork，H3C 协议与 `header`/`data` 修复相同）也在 RK 上实网成功，日志见本机
+  `_work/rk-1215-before-reinstall.log`（不入库）。
+- 说明：真机日志/截图按隐私要求不入库；需要可由维护者在校园网按上述步骤复核。
+
+### 12.7 第二轮审查修复（CodeRabbit，2026-12-15）
+
+- **页面会话贯穿**：`/portal/` 的 302+`Set-Cookie` 合并进会话，模板页、查询变体、备用页请求都带当前
+  `Cookie`（原生通道没有 Cookie jar）；相对 `Location: templatePage/...` 按当前页面 URL（`/portal/`）
+  解析；备用页只接受 2xx（404 长正文不再被当登录页）；备用页的隐藏域与配置写入 `state`，空 `/portal/`
+  响应不再覆盖已发现配置；`loadConf`、登录与重试统一复用 `fetchPortalPage` 的结果。
+- **验证码**：每次登录先清空 `state.captcha`；`gvi` 获取失败直接明确报错，不提交旧 `coded`；登录 POST
+  只发一次，不自动重试/重放。
+- **心跳**：只有明确 `0`/`"0"` 才免心跳；空串、非法文本、负数记为未知（`-1`）照常保活；
+  `portalLink` 里的无效周期不覆盖顶层有效值。
+- **日志脱敏**：`diagResp` 不再记录 `Set-Cookie` 值（只记"存在,已脱敏"）；账号打码。
+- **传输层**：`_fwOnly` 只在固件回退真正成功后生效（回退失败保持原生通道）；回退结果除非空 body 外，
+  也接受 204 空响应与带 `Location` 的空 3xx；`describeTransport()` / `backendStatus()` 反映实际通道；
+  旧 `.so` 由 `apiVersion` 能力探测选择首次双写，不重放 POST。
+- **存储（#11 范围，随本 PR 一并修）**：保留 `account_rev` 水位作为下次写入 rev 的下限（水位过滤后不再
+  从 1 重编号）；`kvRead` 区分"确认缺失"与"读取失败/超时"（`unknown` 不能当干净）；`kvRemove` 回读失败
+  不判成功；`store.js` 在文件写成功后恢复对后备 KV（`system_kv`/顶层 storage）的镜像写。
+- **测试**：离线用例增至 100+（`h3c-imc` 36、`backend-fallback` 24、`storage-consistency` 19 等）。
+
+### 12.8 1.2.5 回归修复：登录成功后页面卡在「正在认证…」（2026-12-16）
+
+- **现象**：校园网登录 POST 成功（重进应用显示已认证），但页面停在「正在认证…」，日志无 `[配置] 已记住账号`。
+- **根因**：1.2.4 按第二轮审查在 `store.js` 文件写成功后无条件 `await kvSet(ACCOUNT_KEY, text)` 镜像写 KV；
+  `fw-store.kvSet` 只尝试 2 参 `setStorage(key, value)` 且**无超时**。RK 固件 2 参 `setStorage` 可能不 resolve
+  （`store-core.kvWrite` 有 1.5s 超时 + 对象形态兜底，所以 1.2.3 保存能完成），镜像写把 `saveAccount` 挂住。
+- **修复**：`store.js` 仅在无 `$falcon.jsapi.storage` 权威源（只有后备 KV）时才镜像写；`fw-store` 的
+  `kvGet/kvSet/kvRemove` 统一 1500ms 超时；`net.js canSendPostBody()` 的 `apiVersion()` 加 800ms 超时。
+- 教训：`$falcon.jsapi.storage` 的 2 参 `setStorage` 在 RK 上不可靠（慢/不 resolve），**任何新增的固件调用都要限时**，
+  且不要把镜像写放在保存的必经路径上。
+
+### 12.9 第三轮审查修复（作者 xiroic-x，2026-12-18）
+
+- **阻塞 1（保存失败不能先删旧库）**：`store.js` 原生文件写失败时，先 `kvSet` 备用副本并**回读校验**，
+  成功后才 `removeFile` 旧文件；KV 写失败/回读不符 → 保留旧文件并返回 false；删除失败 → 如实返回 false。
+  新增用例：旧文件写失败 + 删除可用 + KV 失败 → 保存 false 且旧文件原样保留。
+- **阻塞 2（CVI 写失败仍报成功 / 水位乱推进）**：
+  - `store-cvi.write()` 返回真实 `kvCall` 结果，仅在账号本体写成功后更新 `_memText`；
+  - `store-core.write()` 的 `_memory.rev` / `_watermark` 改为**账号本体确认写成后**才更新；
+  - `markRevision()` 检查 `io.writeKey()` 返回值：水位未持久化时返回 false、不更新内存水位、保存如实报失败；
+  - 顺带修复基线缺陷 `store-cvi.read()` 漏传 `KV_KEY`（`getItem(undefined)`）；
+  - 新增 `test/store-cvi.test.mjs`（真正加载 `platform/store-cvi.js`）：读键正确、保存/重启回读、账号项失败、
+    水位项失败；`storage-consistency` 增加水位写失败用例。
+- **阻塞 3（apiVersion 超时不得把密码送进 URL）**：`canSendPostBody()` 三态：无方法 → false（旧库首次双写）；
+  有方法 → true（超时/报错也是 true → body-only 一次）；`apiVersion < 2` → false。新增超时登录 URL 不含
+  `userPwd` 的用例（`h3c-imc` 与 `backend-fallback`）。
+- **建议项**：
+  - `primaryKvReady()` 与 `store-core.falconStorage()` 判定一致（仅 `getItem/getStorage` 命名空间算权威源）；
+  - `parseCyc` 保留正小数（`0.5` / `"0.5"` 不再取整成 0 被当免心跳）；
+  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden` + 链接版本脚本 `native/panet/panet.map`：
+    只导出入口 `custom_init_jsapis`（`-fvisibility=hidden` 仍会留下 `std::function` 模板弱符号，版本脚本才是最终保证）；
+    构建后断言动态符号表只有 `custom_init_jsapis`；
+  - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息仅放 Release 说明）。
+- **测试**：离线 **117 项**（`h3c-imc 38`、`backend-fallback 25`、`storage-consistency 25`、`store-cvi 3`、
+  `firmware-runtime 15`、`multi-device 11`）。
+
+
+### 12.10 第四轮 CodeRabbit 审查修复（维护者，2026-12-18）
+
+- **版本号预留**：`store-core` 单独维护 `_allocatedRev`，写入前预留版本号；账号正文已落盘但水位写失败（保存返回 false）后，下一次写入仍使用更大 rev，避免不同内容共用一代次。
+- **RK 水位读取**：`store.js` 读 `account_rev` 时同时检查平台文件与备用 KV 并取较大值；重启时不会因旧水位文件可读而让旧账号文件通过筛选。
+- **CVI 超时与清理页**：`platform/store-cvi.js` 每次 KV 调用 1500ms 超时；`cleanUp.vue` 检查 `clearAllAccounts().ok`，失败显示「清除账号失败，请重试」并允许原地重试，成功才继续清日志/缓存。
+- **H3C 输入校验**：模板页只接受 HTTP 2xx 且正文 ≥32 字节；`gvi` 拒绝缺少 `coded` 或 `errorNumber` 非成功值的响应；`parseCyc` 拒绝布尔/数组/对象（不将其转成 0 免心跳）；HTTPS 门户拒绝同主机 HTTP 模板页，防止手工合并的 Cookie 走明文。
+- **测试**：全套离线 **123 项**（`h3c-imc 41`、`backend-fallback 25`、`storage-consistency 27`、`store-cvi 4`、`firmware-runtime 15`、`multi-device 11`）。

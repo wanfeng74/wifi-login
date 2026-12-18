@@ -29,7 +29,7 @@
     <div class="clean-foot">
       <div class="clean-btn clean-btnghost" @click="goBack"><text class="clean-btntext">取消</text></div>
       <div class="clean-btn clean-btndanger" @click="doClear">
-        <text class="clean-btntext">{{ result ? '完成' : (busy ? '清除中…' : '清除账号与日志') }}</text>
+        <text class="clean-btntext">{{ failed ? '重试' : (result ? '完成' : (busy ? '清除中…' : '清除账号与日志')) }}</text>
       </div>
     </div>
   </div>
@@ -44,7 +44,7 @@ export default {
   name: 'cleanUp',
   mixins: [viewportMixin],
   data() {
-    return { busy: false, result: '' }
+    return { busy: false, result: '', failed: false }
   },
   methods: {
     onShow() { this.refreshViewport() },
@@ -52,13 +52,23 @@ export default {
     onUnload() {},
     goBack() { this.$page.finish() },
     async doClear() {
-      if (this.result) { this.goBack(); return }
+      /* 成功后点击按钮返回；失败时保留在本页并显示"重试" */
+      if (this.result && !this.failed) { this.goBack(); return }
       if (this.busy) return
       this.busy = true
+      this.failed = false
+      this.result = ''
       try {
         /* 1) 账号槽位 */
         var r = await clearAllAccounts()
         var n = (r && r.cleared) || 0
+        if (r && r.ok === false) {
+          this.failed = true
+          this.result = '清除账号失败，请重试'
+          log('清理', 'clear failed accounts=' + n)
+          this.busy = false
+          return
+        }
         /* 2) 一并真删日志/旧日志/检测结果: 旧版只写空串或根本删不掉(panet 无删除接口),
               用户只能 adb 手删; 这是"缓存只增不减"的根治 */
         var logOk = await removeLogFiles()
@@ -71,6 +81,7 @@ export default {
         /* 3) 清完最后记一行: 新 wifi.log 只含这一行, 不会刚清完就又变大 */
         log('清理', 'clear ok accounts=' + n + ' log=' + logOk + ' status=' + stOk)
       } catch (e) {
+        this.failed = true
         log('清理', 'clearAllAccounts 异常 ' + (e && e.message ? e.message : e))
         this.result = '清除失败：' + (e && e.message ? e.message : e)
       }

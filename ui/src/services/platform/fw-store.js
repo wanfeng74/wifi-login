@@ -38,31 +38,71 @@ function runtimeStorage() {
     var f = globalThis.$falcon
     if (f) {
       if (typeof f.setStorage === 'function' && typeof f.getStorage === 'function') {
-        return { set: f.setStorage, get: f.getStorage, remove: f.removeStorage }
+        return { owner: f, set: f.setStorage, get: f.getStorage, remove: f.removeStorage }
       }
     }
     if (typeof globalThis.setStorage === 'function' && typeof globalThis.getStorage === 'function') {
-      return { set: globalThis.setStorage, get: globalThis.getStorage, remove: globalThis.removeStorage }
+      return { owner: globalThis, set: globalThis.setStorage, get: globalThis.getStorage, remove: globalThis.removeStorage }
     }
   } catch (e) {}
   return null
 }
 
-async function callMaybePromise(fn, args) {
-  var r = fn.apply(null, args)
-  if (r && typeof r.then === 'function') r = await r
+/* 原生 Promise 可能永远不 resolve: 与 store-core 的 kvTimeout 一样每次调用限时,
+ * 否则 await kvSet()/kvGet() 会把登录后的保存/读取一直挂住 (页面停在"正在认证…")。 */
+function withTimeout(p, ms) {
+  return new Promise(function (resolve, reject) {
+    var done = false
+    var t = setTimeout(function () {
+      if (done) return
+      done = true
+      reject(new Error('kv timeout'))
+    }, ms || 1500)
+    Promise.resolve(p).then(
+      function (v) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        resolve(v)
+      },
+      function (e) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
+async function callMaybePromise(owner, fn, args, ms) {
+  var r = fn.apply(owner, args)
+  if (r && typeof r.then === 'function') r = await withTimeout(r, ms || 1500)
   return r
+}
+
+/* 是否具备"权威源"($falcon.jsapi.storage): 判断条件必须与 store-core.falconStorage() 完全一致 ——
+ * 只有带 getItem 或 getStorage 的命名空间才会被 store-core 写入; 只有 get/set 的对象不算,
+ * 否则 store.js 会跳过镜像写、store-core 又不写, 两边都没写 (作者审查)。 */
+export function primaryKvReady() {
+  try {
+    var f = globalThis.$falcon
+    var s = f && f.jsapi && f.jsapi.storage
+    return !!(s && (typeof s.getItem === 'function' || typeof s.getStorage === 'function'))
+  } catch (e) {
+    return false
+  }
 }
 
 /* 统一取值: 返回 { ok, value } */
 export async function kvGet(key) {
   var ns = storageNs()
   if (ns) {
-    var fns = ['getItem', 'get', 'getValue', 'read']
+    var fns = ['getStorage', 'getItem', 'get', 'getValue', 'read']
     for (var i = 0; i < fns.length; i++) {
       if (typeof ns[fns[i]] !== 'function') continue
       try {
-        var r = await callMaybePromise(ns[fns[i]], [key])
+        var r = await callMaybePromise(ns, ns[fns[i]], [key])
         return { ok: true, value: r == null ? '' : r }
       } catch (e) {}
     }
@@ -73,7 +113,7 @@ export async function kvGet(key) {
     for (var j = 0; j < fns2.length; j++) {
       if (typeof kv[fns2[j]] !== 'function') continue
       try {
-        var r2 = await callMaybePromise(kv[fns2[j]], [key])
+        var r2 = await callMaybePromise(kv, kv[fns2[j]], [key])
         return { ok: true, value: r2 == null ? '' : r2 }
       } catch (e2) {}
     }
@@ -81,7 +121,7 @@ export async function kvGet(key) {
   var rt = runtimeStorage()
   if (rt && rt.get) {
     try {
-      var r3 = await callMaybePromise(rt.get, [key])
+      var r3 = await callMaybePromise(rt.owner, rt.get, [key])
       return { ok: true, value: r3 == null ? '' : r3 }
     } catch (e3) {}
   }
@@ -91,11 +131,11 @@ export async function kvGet(key) {
 export async function kvSet(key, value) {
   var ns = storageNs()
   if (ns) {
-    var fns = ['setItem', 'set', 'setValue', 'put']
+    var fns = ['setStorage', 'setItem', 'set', 'setValue', 'put']
     for (var i = 0; i < fns.length; i++) {
       if (typeof ns[fns[i]] !== 'function') continue
       try {
-        await callMaybePromise(ns[fns[i]], [key, value])
+        await callMaybePromise(ns, ns[fns[i]], [key, value])
         return true
       } catch (e) {}
     }
@@ -106,7 +146,7 @@ export async function kvSet(key, value) {
     for (var j = 0; j < fns2.length; j++) {
       if (typeof kv[fns2[j]] !== 'function') continue
       try {
-        await callMaybePromise(kv[fns2[j]], [key, value])
+        await callMaybePromise(kv, kv[fns2[j]], [key, value])
         return true
       } catch (e2) {}
     }
@@ -114,7 +154,7 @@ export async function kvSet(key, value) {
   var rt = runtimeStorage()
   if (rt && rt.set) {
     try {
-      await callMaybePromise(rt.set, [key, value])
+      await callMaybePromise(rt.owner, rt.set, [key, value])
       return true
     } catch (e3) {}
   }
@@ -124,11 +164,11 @@ export async function kvSet(key, value) {
 export async function kvRemove(key) {
   var ns = storageNs()
   if (ns) {
-    var fns = ['removeItem', 'remove', 'delete', 'del']
+    var fns = ['removeStorage', 'removeItem', 'remove', 'delete', 'del']
     for (var i = 0; i < fns.length; i++) {
       if (typeof ns[fns[i]] !== 'function') continue
       try {
-        await callMaybePromise(ns[fns[i]], [key])
+        await callMaybePromise(ns, ns[fns[i]], [key])
         return true
       } catch (e) {}
     }
@@ -139,7 +179,7 @@ export async function kvRemove(key) {
     for (var j = 0; j < fns2.length; j++) {
       if (typeof kv[fns2[j]] !== 'function') continue
       try {
-        await callMaybePromise(kv[fns2[j]], [key])
+        await callMaybePromise(kv, kv[fns2[j]], [key])
         return true
       } catch (e2) {}
     }
@@ -147,7 +187,7 @@ export async function kvRemove(key) {
   var rt = runtimeStorage()
   if (rt && rt.remove) {
     try {
-      await callMaybePromise(rt.remove, [key])
+      await callMaybePromise(rt.owner, rt.remove, [key])
       return true
     } catch (e3) {}
   }

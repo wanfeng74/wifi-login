@@ -22,95 +22,18 @@
  */
 import { createRequest, describeErr, envSsid } from './net-core.js'
 import { log } from './logger.js'
+import { fwRequest, httpModule, normalizeFirmwareRaw } from './platform/fw-http.js'
 
 var _toldTransport = false
 
-function httpModule() {
-  try {
-    var j = globalThis.$falcon && globalThis.$falcon.jsapi
-    var h = j && j.http
-    return h && typeof h.request === 'function' ? h : null
-  } catch (e) {
-    return null
-  }
-}
-
-/* 固件要求数组形态的 "Name:value" (对象形态会返回 url is empty / 挂起) */
-function asHeaderLines(headers) {
-  var out = []
-  if (!headers) return out
-  if (Array.isArray(headers)) {
-    for (var i = 0; i < headers.length; i++) out.push(String(headers[i]))
-    return out
-  }
-  for (var k in headers) {
-    if (!Object.prototype.hasOwnProperty.call(headers, k)) continue
-    var v = headers[k]
-    if (v == null) continue
-    out.push(k + ':' + String(v).replace(/[\r\n]+/g, ' '))
-  }
-  return out
-}
-
-function parseResCode(msg) {
-  var m = /resCode\s*[:=]\s*(\d{3})/.exec(String(msg || ''))
-  return m ? parseInt(m[1], 10) : 0
-}
-
-/* 固件返回值 -> net-core 的 raw 形态
- * 注意顺序: 204/失败的返回是 { error, result:{errorMessage} }, result 字段也在,
- * 所以必须先认 error, 再认 result, 否则 204 会被误当成 200+空包体(portal)。 */
-function toRaw(r) {
-  if (r == null) throw new Error('固件 http 无返回')
-  var err = r.error
-  if (err != null && err !== 0 && err !== false) {
-    var msg = ''
-    if (r.result && typeof r.result === 'object' && r.result.errorMessage != null) msg = String(r.result.errorMessage)
-    else if (typeof r.result === 'string') msg = r.result
-    else msg = String(err)
-    var code = parseResCode(msg)
-    /* 204/其它 resCode: 固件其实完成了请求, 只是空响应体取信息失败 —— 合成状态码 */
-    if (code) return { statusCode: code, headerLines: [], body: new Uint8Array(0) }
-    throw new Error('固件 http 错误: ' + msg)
-  }
-  if (r.result != null) {
-    var body = r.result
-    if (body && typeof body === 'object') {
-      var st = body.statusCode != null ? body.statusCode : body.status != null ? body.status : 0
-      var hd = body.headers || body.header || []
-      var bd = body.body != null ? body.body : body.data
-      if (bd != null) return { statusCode: st || 200, headers: hd, body: bd }
-      if (typeof body.text === 'string') return { statusCode: st || 200, headers: hd, body: body.text }
-    }
-    return { statusCode: 200, body: body }
-  }
-  throw new Error('固件 http 返回未知形态')
-}
-
 var request = createRequest(async function (ctx) {
-  var http = httpModule()
-  if (!http) throw new Error('该机型固件未提供 $falcon.jsapi.http（无法联网认证）')
   if (!_toldTransport) {
     _toldTransport = true
     try {
       if (typeof log === 'function') log('网络', '传输通道=falcon.jsapi.http (CVI 原生 JSAPI)')
     } catch (e) {}
   }
-  var opts = { url: ctx.url, method: String(ctx.method || 'GET').toUpperCase(), timeout: ctx.timeout }
-  var lines = asHeaderLines(ctx.headers)
-  if (lines.length) opts.headers = lines
-  if (ctx.body != null) {
-    /* 固件文档未写 POST body 字段; 同时给 body/data, 由固件取其一 (实测 GET 官方首页正常) */
-    opts.body = ctx.body
-    opts.data = ctx.body
-  }
-  var r
-  try {
-    r = await http.request(opts)
-  } catch (e) {
-    throw new Error('固件 http.request 异常: ' + describeErr(e))
-  }
-  return toRaw(r)
+  return normalizeFirmwareRaw(await fwRequest(ctx), ctx.maxBytes)
 }, 8)
 
 
@@ -120,7 +43,8 @@ var request = createRequest(async function (ctx) {
  * 返回对象(可能为空对象); 完全探不到返回 null。
  */
 export async function systemInfo() {
-  var j = jsapi()
+  var j = null
+  try { j = globalThis.$falcon && globalThis.$falcon.jsapi } catch (e0) {}
   if (!j) return null
   var out = {}
   try {
@@ -135,9 +59,10 @@ export async function systemInfo() {
   } catch (e) {}
   try {
     var sys2 = j.system || null
-    var fnV = (sys2 && sys2.getVersion) || (j.global && j.global.getVersion) || null
+    var versionOwner = sys2 && typeof sys2.getVersion === 'function' ? sys2 : j.global
+    var fnV = versionOwner && versionOwner.getVersion
     if (typeof fnV === 'function') {
-      var v = await fnV.call(sys2 || j.global)
+      var v = await fnV.call(versionOwner)
       if (typeof v === 'string') out.firmwareVersion = v
     }
   } catch (e2) {}
@@ -152,6 +77,11 @@ export async function systemInfo() {
 }
 
 export { request, describeErr }
+
+/* 与 RK 版 net.js 的同名导出保持接口一致: CVI 只有固件通道, data 对象支持 POST body */
+export async function canSendPostBody() {
+  return true
+}
 
 /* 当前生效的传输通道名 (空串 = 该固件不可用), 供日志/状态页展示 */
 export function describeTransport() {

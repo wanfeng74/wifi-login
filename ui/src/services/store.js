@@ -9,7 +9,7 @@
  */
 import { createStore } from './store-core.js'
 import { getPanet } from './platform/panet-native.js'
-import { kvGet, kvSet, kvRemove, ACCOUNT_KEY, subKey } from './platform/fw-store.js'
+import { kvGet, kvSet, kvRemove, ACCOUNT_KEY, subKey, primaryKvReady } from './platform/fw-store.js'
 
 var _storePath = null
 var _memText = ''
@@ -58,6 +58,37 @@ var api = createStore({
   readKey: async function (name) {
     var d = dataDir()
     var c = await client()
+    if (name === 'account_rev') {
+      /*
+       * 水位是"取最大值"语义: 文件写不进去时 writeKey 会退回备用 KV,
+       * 所以读取时两处都要看, 取更大的那个。只看文件会把旧水位交出去,
+       * 让旧账号文件在账号 KV 暂时不可用时重新通过筛选 (CodeRabbit)。
+       */
+      var best = 0
+      var got = false
+      if (c && d) {
+        try {
+          var ft = await c.readFile(d + '/' + name + '.json')
+          var fn = Number(ft)
+          if (isFinite(fn) && fn > 0) {
+            best = fn
+            got = true
+          }
+        } catch (e) {}
+      }
+      try {
+        var r = await kvGet(subKey(name))
+        if (r && r.ok && r.value != null) {
+          var kt = typeof r.value === 'string' ? r.value : JSON.stringify(r.value)
+          var kn = Number(kt)
+          if (isFinite(kn) && kn > 0) {
+            if (kn > best) best = kn
+            got = true
+          }
+        }
+      } catch (e2) {}
+      return got ? String(best) : ''
+    }
     if (c && d) {
       try {
         return await c.readFile(d + '/' + name + '.json')
@@ -90,25 +121,47 @@ var api = createStore({
       } catch (e) {}
     }
     if (fileOk) {
-      /* 原生文件写成功: 顺带把固件 KV 也同步一份, 避免将来文件被删后
-         KV 里还留着更旧的旧数据(比如旧密码)而被读回来 */
-      try { await kvSet(ACCOUNT_KEY, text) } catch (e) {}
+      /*
+       * 原生文件写成功即完成副本更新。store-core 只探测 $falcon.jsapi.storage,
+       * 若设备只有后备 KV ($jsapi.system_kv / 全局 system_kv / 顶层 storage 方法),
+       * 这里镜像写一份到固件 KV —— 否则文件丢失后会读到旧 KV 里的旧账号 (CodeRabbit)。
+       * 已有权威源时不再重复写: RK 固件的 storage 调用可能很慢/不 resolve,
+       * 之前无条件 await kvSet 会让保存挂住 (登录后页面停在"正在认证…")。
+       */
+      if (!primaryKvReady()) {
+        try { await kvSet(ACCOUNT_KEY, text) } catch (e) {}
+      }
       return true
     }
     /*
-     * 原生文件写不成功: 不能只写 KV 就返回成功。
-     * 原生文件里【还留着旧内容】(清理场景下是旧密码), 而读取顺序是
-     * "先原生文件、后退固件 KV" —— 只写 KV 的话, 这次运行里内存视图显示已清除,
-     * 重启后却会从还在的原生文件里把旧密码读回来。
-     * 所以这里必须把原生文件一并删掉, 让两条路径都读不到旧数据。
+     * 原生文件写不成功 (旧文件还在, 可能可读不可写): 先把新账号库写进备用 KV 并【回读确认】,
+     * 成功后才删除旧文件 —— 否则旧文件已删、KV 又写失败/进程中断, 会丢掉最后一份账号库
+     * (作者审查 #1: 保存失败应保留旧数据)。删除失败仍如实返回失败 (旧文件残留, 但新 KV
+     * rev 更高, 读取时按 rev 取新)。
      */
-    _memText = text
     var kvOk = false
     try { kvOk = await kvSet(ACCOUNT_KEY, text) } catch (e) {}
-    if (kvOk && c && p) {
-      try { await c.removeFile(p) } catch (e) {}
+    if (kvOk) {
+      /* 回读校验: 部分固件 setStorage 调得通但不存值, 不能凭返回值就删旧文件 */
+      try {
+        var back = await kvGet(ACCOUNT_KEY)
+        var bv = back && back.ok ? back.value : null
+        if (bv && typeof bv === 'object') bv = bv.value != null ? bv.value : bv[ACCOUNT_KEY]
+        kvOk = bv === text
+      } catch (e2) {
+        kvOk = false
+      }
     }
-    return kvOk
+    if (!kvOk) return false
+    if (c && p) {
+      try {
+        await c.removeFile(p)
+      } catch (e3) {
+        return false
+      }
+    }
+    _memText = text
+    return true
   },
 })
 

@@ -296,25 +296,30 @@ static HttpResponse parseResponse(const std::string &raw)
 
     bool chunked = transferEncoding.find("chunked") != std::string::npos;
     if (chunked) {
-        // dechunk
+        // dechunk: 兼容 "\r\n" 与裸 "\n" 两种分帧 (部分嵌入式 HTTP 服务只用 \n,
+        // 旧实现只找 \r\n 会解码出空 body —— 真机 iMC 动态页面就是这种)
         std::string out;
         size_t pos = 0;
         for (;;) {
-            size_t eol = body.find("\r\n", pos);
+            size_t eol = body.find('\n', pos);
             if (eol == std::string::npos) break;
             std::string sizeLine = trim(body.substr(pos, eol - pos));
             size_t semi = sizeLine.find(';');
             if (semi != std::string::npos) sizeLine = sizeLine.substr(0, semi);
             unsigned long chunkLen = strtoul(sizeLine.c_str(), NULL, 16);
-            pos = eol + 2;
+            pos = eol + 1;
             if (chunkLen == 0) break;
-            if (pos + chunkLen > body.size()) {
+            // 用减法避免 32 位 size_t 下 pos + chunkLen 溢出 (畸形 chunk 长度如 ffffffff)
+            if (chunkLen > body.size() - pos) {
                 out += body.substr(pos);
                 pos = body.size();
                 break;
             }
             out += body.substr(pos, chunkLen);
-            pos += chunkLen + 2; // 跳过块尾 CRLF
+            pos += chunkLen;
+            // 跳过块尾: "\r\n" 或 "\n" (也容忍缺失)
+            if (pos < body.size() && body[pos] == '\r') pos++;
+            if (pos < body.size() && body[pos] == '\n') pos++;
         }
         r.body = out;
     } else if (!contentLength.empty()) {
@@ -348,6 +353,8 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
     // 解析调用方自定义头 (JS 侧以 "\r\n"/"\n" 分隔); Host/Content-Length/Connection 由本层管理
     std::vector<std::string> extraHeaders;
     bool hasContentType = false;
+    bool hasUserAgent = false;
+    bool hasAccept = false;
     if (!headerText.empty()) {
         size_t pos = 0;
         while (pos < headerText.size() && extraHeaders.size() < 32) {
@@ -364,6 +371,9 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
             // 由本层决定: 不发压缩协商, 不接收 chunked 请求体 (响应侧照常解析 chunked)
             if (key == "transfer-encoding" || key == "accept-encoding") continue;
             if (key == "content-type") hasContentType = true;
+            // 调用方显式给了 UA/Accept 时不再追加默认值, 避免同头重复 (部分门户/网关会因此回空页)
+            if (key == "user-agent") hasUserAgent = true;
+            if (key == "accept") hasAccept = true;
             extraHeaders.push_back(line);
         }
     }
@@ -371,8 +381,8 @@ static HttpResponse httpFetch(const std::string &url, const std::string &method,
     std::string req;
     req += (isPost ? "POST " : "GET ") + u.path + " HTTP/1.1\r\n";
     req += "Host: " + u.host + (u.port == "80" ? "" : ":" + u.port) + "\r\n";
-    req += std::string("User-Agent: ") + kUserAgent + "\r\n";
-    req += "Accept: */*\r\n";
+    if (!hasUserAgent) req += std::string("User-Agent: ") + kUserAgent + "\r\n";
+    if (!hasAccept) req += "Accept: */*\r\n";
     for (size_t i = 0; i < extraHeaders.size(); i++) req += extraHeaders[i] + "\r\n";
     if (isPost) {
         // 网页端为表单编码; 参数同时放在 query 与 body 中, 旧版 .so (只发 query) 也能识别
@@ -786,6 +796,15 @@ public:
 
 
 
+    // apiVersion() -> Promise<number>
+    // 2 = request 支持 POST body + 自定义请求头; 旧版 .so 没有本方法 (只认 query)。
+    // 适配器据此决定登录首次就 body-only (新库) 还是 query+body 双写 (旧库),
+    // 避免"先 body-only 失败再重放 POST"的兼容重试。
+    void apiVersion(JQAsyncInfo &info)
+    {
+        info.post(2);
+    }
+
     // wifiSsid() -> Promise<string>  (当前连接的 WiFi 名称; 取不到返回空串)
     // 固件未暴露 SSID 查询 JSAPI, 这里按可靠性依次尝试:
     //   1) iw dev <if> link   (首选: 直接读内核 nl80211, 不依赖 supplicant socket)
@@ -822,6 +841,7 @@ static JSValue createPanet(JQModuleEnv *env)
     tpl->SetProtoMethodPromise("mkdirs", &Panet::mkdirs);
     tpl->SetProtoMethodPromise("readFile", &Panet::readFile);
     tpl->SetProtoMethodPromise("removeFile", &Panet::removeFile);
+    tpl->SetProtoMethodPromise("apiVersion", &Panet::apiVersion);
     tpl->SetProtoMethodPromise("wifiSsid", &Panet::wifiSsid);
     return tpl->CallConstructor();
 }

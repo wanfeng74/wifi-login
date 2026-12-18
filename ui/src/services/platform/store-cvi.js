@@ -28,6 +28,32 @@ function client() {
   return _kv || null
 }
 
+/* 原生 Promise 可能永远不结算: 与 fw-store 一样每次调用限时, 否则保存/清理会一直挂住。 */
+function withTimeout(p, ms) {
+  return new Promise(function (resolve, reject) {
+    var done = false
+    var t = setTimeout(function () {
+      if (done) return
+      done = true
+      reject(new Error('kv timeout'))
+    }, ms || 1500)
+    Promise.resolve(p).then(
+      function (v) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        resolve(v)
+      },
+      function (e) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
 async function kvCall(names, key, val) {
   var c = client()
   if (!c) return { ok: false }
@@ -36,7 +62,7 @@ async function kvCall(names, key, val) {
     if (typeof fn !== 'function') continue
     try {
       var r = val === undefined ? fn.call(c, key) : fn.call(c, key, val)
-      if (r && typeof r.then === 'function') r = await r
+      if (r && typeof r.then === 'function') r = await withTimeout(r, 1500)
       return { ok: true, value: r }
     } catch (e) {
       /* 方法名在但签名不符: 试下一个 */
@@ -47,7 +73,8 @@ async function kvCall(names, key, val) {
 
 var api = createStore({
   read: async function () {
-    var r = await kvCall(['getItem', 'get', 'getValue', 'read'])
+    /* 必须传 KV_KEY: 之前漏了 key, 走 $jsapi.system_kv 时会 getItem(undefined) (基线缺陷, 顺带修复) */
+    var r = await kvCall(['getItem', 'get', 'getValue', 'read'], KV_KEY)
     if (!r.ok) return _memText
     var v = r.value
     if (v == null) return _memText
@@ -69,7 +96,10 @@ var api = createStore({
   },
 
   write: async function (text) {
+    /* 必须返回真实的 kvCall 结果: 之前无条件 return true, 账号项写失败也被核心当成成功,
+     * 还会继续推进 account_rev 水位, 重启后新账号丢失且旧库可能被水位过滤 (作者审查 #2)。 */
     var r = await kvCall(['setItem', 'set', 'setValue', 'put'], KV_KEY, text)
+    if (!r.ok) return false
     _memText = text
     return true
   },

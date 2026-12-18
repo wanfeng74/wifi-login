@@ -33,11 +33,43 @@
  * ⚠️ 协议细节按公开实现交叉核对得到, 目标学校的 iMC 版本可能略有差异;
  *    所有请求/返回码都会写进日志, 失败时请附日志排障 (见 docs/h3c-imc-portal.md)。
  */
-import { request, describeErr } from '../net.js'
+import { request, describeErr, canSendPostBody } from '../net.js'
 import { log } from '../logger.js'
 
 var DEFAULT_PROXY_PORT = '50200'
 var DEFAULT_APP_ROOT_PATH = '/portal/'
+/* iMC 按浏览器请求处理; 少数部署缺 UA 会直接回空页/400 */
+var UA_WEB =
+  'Mozilla/5.0 (Linux; Android 9; Pen) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/90.0 Mobile Safari/537.36'
+var ACCEPT_HTML = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+
+/*
+ * HTTP 头只允许可见 ASCII: 中文账号 (如 hello1=孙颖) 原样写进 Cookie 会被服务器
+ * 判为非法请求, 直接回 400 Bad Request (实测校园网就是这样)。非 ASCII 字符一律
+ * 百分号编码, 与浏览器写 Cookie 的行为一致。
+ */
+function asciiHeader(v) {
+  return String(v == null ? '' : v).replace(/[^\x20-\x7e]/g, function (c) {
+    return encodeURIComponent(c)
+  })
+}
+
+/*
+ * JS escape() 风格编码: 非 ASCII 输出 %uXXXX。
+ * iMC 页面用 escape(userName) 写 Cookie (HAR 实测 hello1=%u738B%u59DD), 服务端按这个格式比对。
+ */
+function jsEscape(str) {
+  var s = String(str == null ? '' : str)
+  var out = ''
+  for (var i = 0; i < s.length; i++) {
+    var ch = s.charAt(i)
+    var c = s.charCodeAt(i)
+    if (/[A-Za-z0-9@*_+\-./]/.test(ch)) out += ch
+    else if (c < 256) out += '%' + (c < 16 ? '0' : '') + c.toString(16).toUpperCase()
+    else out += '%u' + ('000' + c.toString(16).toUpperCase()).slice(-4)
+  }
+  return out
+}
 
 /* 诊断日志: 真机排障时能区分「服务器拒绝」/「旧 .so 丢了 body 与头」/「网络不通」 */
 function diag(msg) {
@@ -232,6 +264,25 @@ export function enc(params) {
   return parts.join('&')
 }
 
+/*
+ * "原样"查询串: 只转义会破坏结构的字符, 保留 `://` 等形状。
+ * NAS 返回的跳转页里是 userurl=http://... 原样; 浏览器按原样请求。
+ * 实测部分 iMC 对 URL 编码过的 userurl 直接返回空页/空响应。
+ */
+export function joinRawQuery(params) {
+  var parts = []
+  for (var k in params) {
+    if (!Object.prototype.hasOwnProperty.call(params, k)) continue
+    var v = params[k]
+    if (v === undefined || v === null) continue
+    var sv = String(v).replace(/[\r\n]/g, '')
+    /* 非 ASCII 必须编码 (URL/header 不能带中文), 否则服务器回 400 */
+    if (/[&\s]/.test(sv) || /[^\x20-\x7e]/.test(sv)) sv = encodeURIComponent(sv)
+    parts.push(encodeURIComponent(k) + '=' + sv)
+  }
+  return parts.join('&')
+}
+
 /* ------------------------------------------------------------------ *
  * 参数 / 地址归一
  * ------------------------------------------------------------------ */
@@ -367,18 +418,81 @@ function tryJson(text) {
  * net.js 把响应 body 以 latin1 交回 (保留字节), 这里按 UTF-8 还原中文。
  */
 export function decodePayload(text) {
-  var raw = String(text == null ? '' : text)
+  var raw = String(text == null ? '' : text).replace(/^\uFEFF/, '').trim()
+  if (!raw) return null
   var direct = tryJson(raw)
   if (direct) return direct
-
-  var compact = raw.replace(/\s+/g, '')
+  /* HTML 错误页里可能嵌着 JS 对象 (var x={"errorNumber":...}), 不能当成响应 JSON */
+  var isHtml = /<[a-zA-Z!/]/.test(raw)
+  /* 前后缀夹 JSON (例如 JSONP / 调试文本; HTML 不参与) */
+  if (!isHtml) {
+    var gm = raw.match(/\{[\s\S]*\}/)
+    if (gm) {
+      var g = tryJson(gm[0])
+      if (g) return g
+    }
+  }
+  /* 百分号编码的 JSON (未 base64) —— 解码后按 UTF-8 还原中文 */
+  var pct = percentDecode(raw)
+  var pctUtf8 = utf8Decode(latin1ToBytes(pct))
+  var pj = tryJson(pctUtf8) || tryJson(pct)
+  if (pj) return pj
+  if (!isHtml) {
+    var pm = pctUtf8.match(/\{[\s\S]*\}/) || pct.match(/\{[\s\S]*\}/)
+    if (pm) {
+      var pj2 = tryJson(pm[0])
+      if (pj2) return pj2
+    }
+  }
+  /* base64(百分号编码 JSON): 兼容标准/URL-safe/换行/缺 padding */
+  var compact = raw.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/').replace(/^data:[^,]*,/, '')
   if (!compact) return null
   var latin = utf8Decode(b64Decode(compact))
   if (!latin) return null
   var decoded = percentDecode(latin)
   /* percent 解码后的字节要按 UTF-8 还原, 否则中文会被当成 latin1 变成乱码 (JSON 结构仍合法) */
   var decodedUtf8 = utf8Decode(latin1ToBytes(decoded))
-  return tryJson(latin) || tryJson(decodedUtf8) || tryJson(decoded)
+  var cand = tryJson(latin) || tryJson(decodedUtf8) || tryJson(decoded)
+  if (cand) return cand
+  var baseIsHtml = /<[a-zA-Z!/]/.test(latin)
+  var mb = baseIsHtml ? null : latin.match(/\{[\s\S]*\}/) || decodedUtf8.match(/\{[\s\S]*\}/) || decoded.match(/\{[\s\S]*\}/)
+  if (mb) {
+    var jb = tryJson(mb[0])
+    if (jb) return jb
+  }
+  return null
+}
+
+/*
+ * 从 iMC 的 HTML 错误页里提取可读原因:
+ *   /portal/page/errorPage.jsp?...&errorinfo=<base64(urlencoded 文本)>
+ *   <span id="id_errorinfo">Portal服务器获取不到设备信息…</span>
+ * 拿不到就退回 <title>。用于把"解析失败"变成具体原因。
+ */
+export function htmlErrorInfo(text) {
+  var t = String(text == null ? '' : text)
+  if (!t) return ''
+  var m = t.match(/errorinfo=([A-Za-z0-9%._~+\/=-]{8,})/i)
+  if (m) {
+    try {
+      var b = decodeURIComponent(m[1])
+      var rawTxt = utf8Decode(b64Decode(b.replace(/-/g, '+').replace(/_/g, '/'))) || ''
+      /* 错误页里 errorinfo 常见是 base64(encodeURIComponent(文本)), 也可能直接是 base64(UTF-8 文本):
+       * 前者需要再解一次百分号编码, 后者保持原样 (CodeRabbit: 继续解码 Base64 内部百分号文本) */
+      var txt = rawTxt
+      if (/%[0-9A-Fa-f]{2}/.test(rawTxt)) {
+        var pct = percentDecode(rawTxt)
+        var pctUtf8 = utf8Decode(latin1ToBytes(pct))
+        if (pctUtf8) txt = pctUtf8
+      }
+      if (txt && txt.replace(/\s/g, '')) return txt
+    } catch (e) {}
+  }
+  var s = t.match(/id=["']?id_errorinfo["']?[^>]*>([^<]{2,300})</i)
+  if (s) return s[1].replace(/\s+/g, ' ').trim()
+  var title = t.match(/<title[^>]*>([^<]{1,120})<\/title>/i)
+  if (title) return '错误页: ' + title[1].trim()
+  return ''
 }
 
 /* 返回码 -> 本地中文文案 (GBK/UTF-8 乱码时不依赖服务器原文) */
@@ -471,36 +585,235 @@ async function send(opts) {
   }
 }
 
-/* 取门户页: 建立页面会话 (Cookie) 并解析运行时配置 */
+/* 诊断: 短/空/异常响应时打出关键响应头与正文 hex, 便于区分「服务器回空」「压缩没解开」「编码不对」。
+ * 安全: Set-Cookie / Cookie 的值不得进日志 (只记录存在性), 避免会话材料随反馈附件外传。 */
+function diagResp(tag, res) {
+  if (!res) return
+  var h = res.headers || {}
+  var keys = ['content-type', 'content-length', 'content-encoding', 'transfer-encoding', 'location', 'server', 'set-cookie']
+  var hs = []
+  for (var i = 0; i < keys.length; i++) {
+    var v = h[keys[i]]
+    if (v == null || v === '') continue
+    if (keys[i] === 'set-cookie') {
+      hs.push('set-cookie=<存在,已脱敏>')
+      continue
+    }
+    hs.push(keys[i] + '=' + String(v).replace(/[\r\n]+/g, ' ').slice(0, 90))
+  }
+  var t = String(res.text || '')
+  var hex = ''
+  if (t.length <= 40) {
+    for (var j = 0; j < t.length; j++) hex += ('0' + (t.charCodeAt(j) & 0xff).toString(16)).slice(-2)
+  }
+  diag(tag + ' status=' + (res.statusCode || 0) + ' len=' + t.length + ' hdr=[' + hs.join('; ') + ']' + (hex ? ' hex=' + hex : ''))
+}
+
+/* 从页面 HTML 提取 <input name=... value=...> 表单字段 (iMC 登录页把配置放在隐藏域里) */
+function parsePageFields(html) {
+  var out = {}
+  var re = /<input[^>]*>/gi
+  var m
+  while ((m = re.exec(String(html || '')))) {
+    var tag = m[0]
+    var nm = tag.match(/name\s*=\s*["']([^"']+)["']/i)
+    if (!nm) continue
+    var val = tag.match(/value\s*=\s*["']([^"']*)["']/i)
+    out[nm[1]] = val ? val[1] : ''
+  }
+  return out
+}
+
+/* 从页面/跳转里找真正的登录页路径 /portal/templatePage/<id>/login_custom.jsp?... */
+function templatePathOf(text) {
+  var t = String(text || '')
+  var m = t.match(/(https?:\/\/[^"'\s<>]*\/portal\/templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  if (m) return m[1]
+  m = t.match(/(\/portal\/templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  if (m) return m[1]
+  m = t.match(/(\/?templatePage\/[0-9]+\/login_custom\.jsp[^"'\s<>]*)/i)
+  return m ? m[1] : ''
+}
+
+/* 取 URL 的目录部分 (去掉 query/hash 与最后一段)。 */
+function dirOfUrl(url) {
+  var s = String(url || '').replace(/[?#][\s\S]*$/, '')
+  var i = s.lastIndexOf('/')
+  return i >= 0 ? s.slice(0, i + 1) : s + '/'
+}
+
+/* 取 URL 的源 (scheme://host[:port])。 */
+function originOfUrl(url) {
+  var m = String(url || '').match(/^https?:\/\/[^\/?#]+/i)
+  return m ? m[0] : ''
+}
+
+/*
+ * 相对路径按【当前页面 URL】解析:
+ *   - 绝对 URL 原样返回;
+ *   - 以 / 开头按同源根路径;
+ *   - `templatePage/...` 这类相对路径按当前页面所在目录解析
+ *     (Location: templatePage/... 来自 /portal/ -> /portal/templatePage/...)。
+ */
+function absoluteUrl(pageUrl, path) {
+  if (/^https?:\/\//i.test(path)) return path
+  if (path.charAt(0) === '/') return originOfUrl(pageUrl) + path
+  return dirOfUrl(pageUrl) + path
+}
+
+/* 同 host 判定 (防止门户页/跳转头里被注入跨站 templatePage 地址, 形成 SSRF) */
+function sameHost(a, b) {
+  var ha = String(a || '').replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
+  var hb = String(b || '').replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
+  if (!ha || ha !== hb) return false
+  /* 会话 Cookie 是手工合并的, 不保留 Secure 约束: HTTPS 门户不得把带 Cookie 的请求
+   * 降级到同主机的 HTTP 地址。HTTP -> HTTPS 升级仍允许。 */
+  var sa = /^(https?):\/\//i.exec(String(a || ''))
+  var sb = /^(https?):\/\//i.exec(String(b || ''))
+  if (sa && sb && sa[1].toLowerCase() === 'https' && sb[1].toLowerCase() === 'http') return false
+  return true
+}
+
+/*
+ * 取门户页: 建立页面会话 (Cookie) 并解析运行时配置。
+ * 两种参数形态都试: 原样 (浏览器行为) 优先, 空响应再回退 URL 编码版。
+ * 拿到 /portal/ 的响应后再找真正的 templatePage/login_custom.jsp 登录页 (HAR 实测);
+ * 若 /portal/ 仍为空 (旧 .so 空体等), 在这里统一走备用登录页发现 —— loadConf、
+ * 登录刷新和重试都用同一结果与同一套字段/配置提取, 空响应不会覆盖已发现配置。
+ */
 async function fetchPortalPage(serverBase, p, state) {
   var appRoot = appRootOf(serverBase)
   var q = portalQuery(p)
-  var url = appRoot + (enc(q) ? '?' + enc(q) : '')
-  var res = await send({ url: url, timeout: 8 })
-  if (!res.ok) {
-    diag('取门户页失败 url=' + url + ' err=' + (res.error || '-'))
-    return { ok: false, msg: res.error || '无法连接认证服务器', res: res }
+  var rawQ = joinRawQuery(q)
+  var encQ = enc(q)
+  var origUrl = userUrlOf(p)
+  var baseHeaders = {
+    'User-Agent': UA_WEB,
+    Accept: ACCEPT_HTML,
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    Referer: origUrl || appRoot,
   }
-  var page = res.text || ''
-  var cookie = mergeCookie((state && state.cookie) || '', cookiesFrom(res))
+  var cookie = (state && state.cookie) || ''
+  function absorb(res) {
+    cookie = mergeCookie(cookie, cookiesFrom(res))
+    if (state) state.cookie = cookie
+  }
+  /* 原生通道没有 Cookie jar: 每次页面请求都带上当前会话 Cookie (302+Set-Cookie 之后尤其重要) */
+  function pageHeaders(referer) {
+    var h = {}
+    for (var k in baseHeaders) {
+      if (Object.prototype.hasOwnProperty.call(baseHeaders, k)) h[k] = baseHeaders[k]
+    }
+    if (referer) h.Referer = referer
+    if (cookie) h.Cookie = cookie
+    return h
+  }
+  var variants = []
+  if (rawQ) variants.push({ mode: 'raw', url: appRoot + '?' + rawQ })
+  if (encQ && encQ !== rawQ) variants.push({ mode: 'enc', url: appRoot + '?' + encQ })
+  if (!variants.length) variants.push({ mode: 'none', url: appRoot })
+
+  var chosen = null
+  var pageStart = Date.now()
+  for (var i = 0; i < variants.length; i++) {
+    var v = variants[i]
+    var res = await send({ url: v.url, timeout: 6, headers: pageHeaders() })
+    if (!res.ok) {
+      diag('取门户页失败 变体=' + v.mode + ' url=' + v.url + ' err=' + (res.error || '-'))
+      continue
+    }
+    absorb(res)
+    var text = res.text || ''
+    /* 302 到模板页 (Location) 也算线索 */
+    var tpl = templatePathOf(text) || templatePathOf((res.headers && res.headers.location) || '')
+    diag('取门户页 变体=' + v.mode + ' status=' + (res.statusCode || 0) + ' len=' + text.length + ' tpl=' + (tpl ? '有' : '-'))
+    if (text.length < 32) diagResp('门户页短响应', res)
+    if (!chosen) chosen = { mode: v.mode, url: v.url, res: res, page: text }
+    if (text.length >= 32 || tpl) {
+      chosen = { mode: v.mode, url: v.url, res: res, page: text }
+      break
+    }
+  }
+  if (!chosen) return { ok: false, msg: '无法连接认证服务器', res: { ok: false, statusCode: 0, headers: {}, text: '', headerLines: [], error: '无法连接认证服务器' } }
+
+  var page = chosen.page
+  var res2 = chosen.res
+  var usedUrl = chosen.url
+
+  /* 找到真正的登录页: 页面里/跳转头里的 templatePage 路径, 取回完整 HTML */
+  var tplPath = templatePathOf(page) || templatePathOf((res2.headers && res2.headers.location) || '')
+  if (tplPath) {
+    /* 相对路径按当前页面 URL 解析, 再校验同 host (SSRF) */
+    var tplUrl = absoluteUrl(chosen.url, tplPath)
+    if (!sameHost(tplUrl, serverBase)) {
+      diag('忽略跨站登录页地址: ' + tplUrl.slice(0, 80))
+      tplPath = ''
+    }
+  }
+  if (tplPath) {
+    var tplUrl2 = absoluteUrl(chosen.url, tplPath)
+    /* 审查 M9: probe 会串行调多个适配器, 这里限制登录页取回的时间预算 */
+    if (Date.now() - pageStart > 10000) {
+      diag('取登录页跳过(已超过时间预算): ' + tplUrl2.slice(0, 80))
+    } else {
+      var tres = await send({ url: tplUrl2, timeout: 6, headers: pageHeaders(chosen.url) })
+      var tplStatus = Number(tres && tres.statusCode) || 0
+      if (tres.ok && tplStatus >= 200 && tplStatus < 300 && (tres.text || '').length >= 32) {
+        absorb(tres)
+        page = tres.text
+        res2 = tres
+        usedUrl = tplUrl2
+        diag('取登录页成功 len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
+      } else {
+        diag('取登录页失败 url=' + tplUrl2 + ' status=' + ((tres && tres.statusCode) || 0) + ' len=' + ((tres && tres.text) || '').length)
+        diagResp('登录页异常响应', tres)
+      }
+    }
+  }
+
+  /* 门户页为空 (旧 .so 空体 / 无 Content-Length 等): 统一走备用登录页发现并保留其配置/隐藏域 */
+  var alt = null
+  if (page.length < 32) {
+    alt = await tryAltPortalPages(serverBase, p, state, pageHeaders, absorb)
+    if (alt && alt.page && alt.page.length >= 32) {
+      page = alt.page
+      res2 = alt.res || res2
+      usedUrl = alt.url
+      diag('门户页为空, 备用路径成功: ' + alt.path + ' len=' + page.length + ' customPageId=' + (parsePageFields(page).customPageId || '-'))
+    }
+  }
+
+  var fields = parsePageFields(page)
   /* 外部拉起登录 (action=login) 时框架没有检测参数, 从页面里补 userip */
-  var pageIp = ''
-  var m = page.match(/userip\s*[:=]\s*["']?([0-9]{1,3}(?:\.[0-9]{1,3}){3})/i)
-  if (m) pageIp = m[1]
+  var pageIp = fieldOf(fields, 'userip') || ''
+  if (!pageIp) {
+    var m = page.match(/userip\s*[:=]\s*["']?([0-9]{1,3}(?:\.[0-9]{1,3}){3})/i)
+    if (m) pageIp = m[1]
+  }
   if (state) {
     state.cookie = cookie
-    state.pageUrl = url
-    state.referer = url
-    state.conf = parsePageConf(page)
+    state.pageUrl = usedUrl
+    state.referer = usedUrl
+    /* 空页面不能覆盖已发现的配置与隐藏域 (登录刷新时 /portal/ 再次为空的情况) */
+    if (page.length >= 32) {
+      state.pageFields = fields
+      state.conf = parsePageConf(page)
+    }
     if (pageIp) state.pageUserip = pageIp
   }
   diag(
-    '取门户页 status=' + (res.statusCode || 0) + ' len=' + page.length +
+    '取门户页 status=' + (res2.statusCode || 0) + ' len=' + page.length +
+      ' 变体=' + (alt ? 'alt:' + alt.path : chosen.mode) +
       ' cookie=' + (cookie ? '有' : '无') +
       ' proxy=' + ((state && state.conf && state.conf.portalProxyIP) || '-') +
-      ' ip=' + (pageIp || '-')
+      ' ip=' + (pageIp || '-') +
+      ' customPageId=' + (fields.customPageId || '-')
   )
-  return { ok: true, page: page, res: res, cookie: cookie }
+  return { ok: true, page: page, res: res2, cookie: cookie, fields: fields }
+}
+
+function fieldOf(fields, name) {
+  return fields && fields[name] != null ? String(fields[name]) : ''
 }
 
 /* 响应里是否出现"已在线"标识 (仅用于日志, 不据此隐藏登录表单) */
@@ -514,9 +827,26 @@ function headersFor(state, serverBase, username) {
   var appRoot = appRootOf(serverBase)
   h['Referer'] = (state && state.referer) || appRoot + 'index_default.jsp'
   h['Origin'] = baseOf(serverBase)
+  /* iMC 的 pws/心跳/下线都是表单 POST: 缺 Content-Type 时服务器会当成非法请求,
+   * 返回 HTML 错误页 (表现为"认证响应解析失败") —— 网页端浏览器一定会带这个头。 */
+  h['Content-Type'] = 'application/x-www-form-urlencoded'
+  /* iMC 的 pws 接口是 jQuery AJAX: 缺 X-Requested-With 时服务器会返回 200 空 body */
+  h['X-Requested-With'] = 'XMLHttpRequest'
+  h['Accept'] = 'text/plain, */*; q=0.01'
+  h['Accept-Language'] = 'zh-CN,zh;q=0.9,en;q=0.8'
+  h['User-Agent'] = UA_WEB
   var cookie = mergeCookie((state && state.cookie) || '', '')
-  if (username) cookie = mergeCookie(cookie, 'hello1=' + username + '; hello2=false; i_p_c_op=false; i_p_c_un=' + username)
+  if (username) {
+    /* 账号可能是中文: Cookie 要用 JS escape() 风格 (%uXXXX), 与网页端一致 */
+    var uname = jsEscape(username)
+    cookie = mergeCookie(cookie, 'hello1=' + uname + '; hello2=false; i_p_c_op=false; i_p_c_un=' + uname)
+  }
   if (cookie) h['Cookie'] = cookie
+  /* 兜底: 任何头值都保证是可见 ASCII (非 ASCII 一律百分号编码) */
+  for (var k in h) {
+    if (!Object.prototype.hasOwnProperty.call(h, k)) continue
+    h[k] = asciiHeader(h[k])
+  }
   return h
 }
 
@@ -559,6 +889,36 @@ function loginParams(serverBase, o, state) {
     manualUrl: '',
     manualUrlEncryptKey: '',
   }
+  /* 用真实登录页的隐藏域覆盖默认配置 (HAR 实测: customPageId/pageType/portalProxyIP 等都在页面里) */
+  var f = (state && state.pageFields) || {}
+  var cap = (state && state.captcha) || {}
+  if (f.customPageId) params.customPageId = f.customPageId
+  if (f.pageType) params.pageType = f.pageType
+  else params.pageType = params.pageType || '0'
+  if (f.pwdMode) params.pwdMode = f.pwdMode
+  if (f.language) params.language = f.language
+  if (f.portalProxyIP) params.portalProxyIP = f.portalProxyIP
+  if (f.portalProxyPort) params.portalProxyPort = f.portalProxyPort
+  if (f.dcPwdNeedEncrypt) params.dcPwdNeedEncrypt = f.dcPwdNeedEncrypt
+  if (f.assignIpType) params.assignIpType = f.assignIpType
+  if (f.appRootUrl) params.appRootUrl = f.appRootUrl
+  if (f.userurl) params.userurl = f.userurl
+  if (f.basip) params.basip = f.basip
+  if (f.wlannasid) params.wlannasid = f.wlannasid
+  if (f.wlanssid) params.wlanssid = f.wlanssid
+  if (f.usermac && f.usermac !== 'null') params.usermac = f.usermac
+  else params.usermac = 'null'
+  /* 真实页面把 userip 也作为隐藏域提交 (浏览器行为), 优先用页面值 */
+  if (f.userip) params.userip = f.userip
+  params.entrance = f.entrance || 'null'
+  params.serviceTypeHIDE = ''
+  params.send_dynamic_pwd_type = f.send_dynamic_pwd_type || '0'
+  params.valcode_showonlypwderr = f.valcode_showonlypwderr || '0'
+  params.freeOTP_secret_hidden = f.freeOTP_secret_hidden || ''
+  params.serviceType = params.serviceType || ''
+  /* 验证码: gvi 返回的 vCode 就是答案, coded 是配套校验串 */
+  params.valCode = cap.valCode || ''
+  params.valCodeD = cap.valCodeD || ''
   return params
 }
 
@@ -584,37 +944,145 @@ async function loadConf(serverBase, p, state) {
     return { status: 'manual', msg: '认证服务器返回 HTTP ' + r.res.statusCode }
   }
   if (page.length < 32) {
-    return { status: 'manual', msg: '认证页内容异常 (可能不是门户服务器)' }
+    /* 门户页 200 但没有任何内容 (备用登录页也取不到): 无法确认这是正确的认证服务器,
+       不提供登录表单 (避免在错误服务器上反复提交账号), 交给 UI 让用户确认/修改服务器地址 */
+    diag('门户页为空, 返回 manual (无法确认认证服务器)')
+    return { status: 'manual', msg: '认证页为空，请确认服务器地址' }
   }
   if (pageLooksOnline(page)) diag('门户页含在线标识, 仍提供登录表单 (避免误藏表单)')
   return { status: 'ready', code: 0 }
 }
 
 /*
+ * /portal/ 返回空体时, 试 iMC 常见登录页路径 (同一 appRoot, 带相同查询参数).
+ * 只接受 HTTP 2xx 页面 (404 等错误页即使正文很长也不能当登录页);
+ * 请求带上当前会话 Cookie, 响应 Cookie 合并回会话; 隐藏域与配置写入 state。
+ */
+async function tryAltPortalPages(serverBase, p, state, makeHeaders, absorbCookie) {
+  var paths = ['index_default.jsp', 'login.jsp', 'default.jsp', 'portal.jsp']
+  var q = portalQuery(p)
+  var suffix = enc(q) ? '?' + enc(q) : ''
+  var root = appRootOf(serverBase)
+  var altStart = Date.now()
+  for (var i = 0; i < paths.length; i++) {
+    /* 审查 M9: 备用页最多再花 6s, 避免检测/取配置拖到几十秒 */
+    if (Date.now() - altStart > 6000) {
+      diag('备用门户页跳过(已超过时间预算)')
+      break
+    }
+    var url = root + paths[i] + suffix
+    var headers = typeof makeHeaders === 'function' ? makeHeaders() : undefined
+    var res = await send({ url: url, timeout: 2, headers: headers })
+    if (!res || !res.ok) {
+      diag('备用门户页失败: ' + paths[i] + ' err=' + ((res && res.error) || '-'))
+      continue
+    }
+    if (typeof absorbCookie === 'function') absorbCookie(res)
+    var st = Number(res.statusCode) || 0
+    var text = res.text || ''
+    diag('备用门户页: ' + paths[i] + ' status=' + st + ' len=' + text.length)
+    /* 先排除 HTTP 错误响应, 再判断页面内容 (send().ok 只代表传输成功) */
+    if (st < 200 || st >= 300) {
+      diag('备用门户页跳过(HTTP ' + st + '): ' + paths[i])
+      continue
+    }
+    if (text.length >= 32) {
+      var fields = parsePageFields(text)
+      if (state) {
+        state.pageUrl = url
+        state.referer = url
+        state.pageFields = fields
+        state.conf = parsePageConf(text)
+      }
+      return { page: text, path: paths[i], url: url, res: res, fields: fields }
+    }
+  }
+  return null
+}
+
+/* 取验证码: iMC 页面在登录前会 POST pws?t=gvi, 返回 base64 JSON,
+ * 其中 vCode 就是验证码答案, coded 是配套校验串; 登录表单需带 valCode/valCodeD。 */
+async function fetchGvi(serverBase, state) {
+  var url = appRootOf(serverBase) + 'pws?t=gvi&regCodeType=0'
+  var headers = headersFor(state, serverBase, '')
+  var res = await send({ url: url, method: 'POST', timeout: 8, headers: headers, body: '' })
+  if (!res.ok) {
+    diag('gvi 失败 status=' + (res.statusCode || 0) + ' err=' + (res.error || '-'))
+    return null
+  }
+  var json = decodePayload(res.text)
+  if (!json) {
+    diag('gvi 解码失败 len=' + String(res.text || '').length + ' text=' + String(res.text || '').slice(0, 120))
+    diagResp('gvi 异常响应', res)
+    return null
+  }
+  /* 审查 I3: gvi 响应可能下发/刷新会话 Cookie, 与 coded 绑定, 必须合并进后续登录请求 */
+  if (state) state.cookie = mergeCookie((state && state.cookie) || '', cookiesFrom(res))
+  var coded = json.coded != null ? String(json.coded) : ''
+  if (json.errorNumber != null && String(json.errorNumber) !== '1') {
+    diag('gvi 返回错误 errorNumber=' + json.errorNumber)
+    return null
+  }
+  if (!coded) {
+    diag('gvi 未返回有效 coded')
+    return null
+  }
+  diag('gvi codeT=' + (json.codeT || '-') + ' vCode=' + (json.vCode || '-') + ' coded=' + (coded ? '有' : '无'))
+  /* HAR 实测: 真实提交是 valCode 为空 + valCodeD=coded; 不用把 vCode 填进表单 */
+  return { valCode: '', valCodeD: coded }
+}
+
+/* 日志里的账号打码 (审查 M6: 不把明文用户名写进落盘日志) */
+function maskUser(name) {
+  var s = String(name == null ? '' : name)
+  if (!s) return '-'
+  if (s.length <= 1) return '*'
+  return s.charAt(0) + '***' + (s.length > 2 ? s.charAt(s.length - 1) : '')
+}
+
+/*
  * 账号密码登录。
- * 流程: 刷新门户页 (等价网页端刷新, 拿会话/Cookie/配置) -> POST pws?t=li -> 解析返回。
- * 失败时: 会话类失败 (无返回/解析失败/设备拒绝以外的错误) 刷新页面重试一次;
- *         账密错误等服务端明确错误不重试。
+ * 流程: 刷新门户页 (等价网页端刷新, 拿会话/Cookie/配置) -> 取 gvi -> POST pws?t=li 一次 -> 解析返回。
+ * 失败不自动重试/重放登录 POST (可能已被服务器处理); 由用户再次发起 (会重新取门户页与 gvi)。
  */
 async function login(serverBase, o) {
   var state = (o && o.state) || {}
   var p = (o && o.params) || {}
-  if (state) state.username = (o && o.username) || ''
+  if (state) {
+    state.username = (o && o.username) || ''
+    /* 一次性验证码: 每次登录都从零开始, 不沿用上一次的 coded */
+    state.captcha = null
+  }
 
   /* 等价网页端"刷新页面": 重新取门户页, 拿会话 Cookie 与页面下发的运行时配置 */
   var pre = await fetchPortalPage(serverBase, p, state)
   if (!pre.ok) return { ok: false, code: -1, msg: pre.msg || '无法连接认证服务器' }
 
-  var post = async function () {
+  /* 页面加载时会取验证码; 拿到的新 coded 才用于本次提交 (取不到则明确失败, 不提交旧值) */
+  var cap = await fetchGvi(serverBase, state)
+  if (!cap) {
+    if (state) state.captcha = null
+    return { ok: false, code: -1, msg: '获取验证码失败，请稍后重试' }
+  }
+  if (state) state.captcha = cap
+
+  /*
+   * 审查 M7: 登录默认只把表单放 body (与浏览器 HAR 一致: URL 只有 t=li&ifEmailAuth=false,
+   * 密码不进 URL / 访问日志)。旧版 .so 只发 query: 通过 net.js 的传输能力探测 (canSendPostBody)
+   * 选择 query+body 双写, 而不是"失败后重放 POST"。
+   */
+  var post = async function (legacyQuery) {
     var params = loginParams(serverBase, o, state)
     var query = enc(params)
     var appRoot = appRootOf(serverBase)
-    var url = appRoot + 'pws?t=li' + (query ? '&' + query : '')
+    var url = appRoot + 'pws?t=li&ifEmailAuth=false' + (legacyQuery && query ? '&' + query : '')
     var headers = headersFor(state, serverBase, (o && o.username) || '')
     diag(
-      '登录 POST pws?t=li user=' + (params.userName || '-') +
+      '登录 POST pws?t=li' + (legacyQuery ? '(query兼容)' : '') +
+        ' user=' + maskUser(params.userName) +
         ' ip=' + (params.userip || '-') +
         ' proxy=' + (params.portalProxyIP || '-') + ':' + (params.portalProxyPort || '-') +
+        ' valCode=' + (params.valCode || '-') +
         ' body=' + query.length + 'B header=' + Object.keys(headers).join('/')
     )
     var res = await send({
@@ -629,37 +1097,41 @@ async function login(serverBase, o) {
       return { netFail: true, res: res }
     }
     var json = decodePayload(res.text)
+    if (!json) diagResp('登录异常响应', res)
     diag(
       '登录返回 status=' + (res.statusCode || 0) +
         (json
           ? ' errorNumber=' + json.errorNumber +
             (json.portServIncludeFailedCode ? ' code=' + json.portServIncludeFailedCode : '') +
             (json.portServErrorCode ? ' errCode=' + json.portServErrorCode : '')
-          : ' 无法解码 text=' + String(res.text || '').slice(0, 80))
+          : ' 无法解码 text=' + String(res.text || '').slice(0, 200))
     )
     return { netFail: false, res: res, json: json }
   }
 
-  var out = await post()
+  /*
+   * 登录 POST 只发一次, 不自动重试/重放 (带 userPwd 的 POST 可能已被服务器处理, 重复提交会
+   * 造成重复认证甚至锁定账号)。旧 .so 兼容通过传输能力探测在首次就选双写, 不靠失败重试。
+   * 失败后由用户再次发起登录 (会重新取门户页与 gvi)。
+   */
+  var legacyQuery = false
+  try {
+    if (typeof canSendPostBody === 'function') legacyQuery = !(await canSendPostBody())
+  } catch (e0) {
+    legacyQuery = false
+  }
+  var out = await post(legacyQuery)
   var json = out.json
 
-  /* 无响应/解析失败/会话失效: 刷新页面会话后重试一次 */
-  var retriable =
-    out.netFail ||
-    !json ||
-    (String(json.errorNumber) !== '1' && !isAlreadyOnline(json) && !failPermanent(json))
-  if (retriable) {
-    var again = await fetchPortalPage(serverBase, p, state)
-    if (again.ok) {
-      out = await post()
-      json = out.json
-    }
-  }
-
   if (out.netFail) {
-    return { ok: false, code: -1, msg: out.res.error || '认证服务器无响应' }
+    return { ok: false, code: -1, msg: (out.res.error || '认证服务器无响应') + '，请重试' }
   }
   if (!json) {
+    var he = htmlErrorInfo(out.res && out.res.text)
+    if (he) {
+      diag('登录返回错误页: ' + he)
+      return { ok: false, code: -1, msg: '认证服务器返回: ' + he }
+    }
     return { ok: false, code: -1, msg: '认证响应解析失败 (服务器返回格式与预期不符)' }
   }
   if (String(json.errorNumber) === '1') {
@@ -677,13 +1149,6 @@ async function login(serverBase, o) {
   return { ok: false, code: json.portServIncludeFailedCode || json.portServErrorCode || -1, msg: msg }
 }
 
-/* 服务端明确拒绝的判据: 带业务错误码 (630xx) 一律不重试;
- * portServErrorCode=2/3 语义未证实, 允许刷新会话后重试一次 (不当作永久失败)。 */
-function failPermanent(json) {
-  var j = json || {}
-  return j.portServIncludeFailedCode != null
-}
-
 /* 从登录返回里提取心跳所需字段; portalLink 是 base64+URL 编码的 JSON */
 function heartbeatInfo(json) {
   var j = json || {}
@@ -691,7 +1156,8 @@ function heartbeatInfo(json) {
     userDevPort: j.userDevPort || '',
     userStatus: j.userStatus == null ? '' : String(j.userStatus),
     serialNo: j.serialNo == null ? '' : String(j.serialNo),
-    heartBeatCyc: numOrZero(j.heartBeatCyc),
+    /* -1 = 字段缺失/无效 (未知, 仍需照常心跳); 0 = 服务端明确免心跳 (审查 M3) */
+    heartBeatCyc: parseCyc(j.heartBeatCyc),
     heartBeatTimeoutMaxTime: numOrZero(j.heartBeatTimeoutMaxTime),
     clientLanguage: j.clientLanguage || 'Chinese',
     ifNeedModifyPwd: j.ifNeedModifyPwd === true,
@@ -702,9 +1168,14 @@ function heartbeatInfo(json) {
     if (linkJson) {
       for (var k in linkJson) {
         if (!Object.prototype.hasOwnProperty.call(linkJson, k)) continue
+        if (k === 'heartBeatCyc') continue
         if (info[k] === '' || info[k] === 0 || info[k] === null) info[k] = linkJson[k]
       }
-      if (linkJson.heartBeatCyc != null) info.heartBeatCyc = numOrZero(linkJson.heartBeatCyc)
+      /* portalLink 里的周期值: 仅明确数值 0 或有效正数才覆盖; 空/非法值不覆盖已知值 */
+      if (linkJson.heartBeatCyc != null) {
+        var lc = parseCyc(linkJson.heartBeatCyc)
+        if (lc >= 0) info.heartBeatCyc = lc
+      }
       if (linkJson.serialNo != null) info.serialNo = String(linkJson.serialNo)
       if (linkJson.userStatus != null) info.userStatus = String(linkJson.userStatus)
       if (linkJson.userDevPort != null) info.userDevPort = String(linkJson.userDevPort)
@@ -712,6 +1183,25 @@ function heartbeatInfo(json) {
   }
   if (!info.userStatus) info.userStatus = '99'
   return info
+}
+
+/*
+ * 解析心跳周期: 只有明确 0 (数值 0 或字符串 "0") 才表示"服务端免心跳";
+ * 缺失/空串/非法文本/负数一律返回 -1 (未知 -> 按默认周期保活), 不能静默停止心跳。
+ * 正小数 (如 0.5 / "0.5") 必须保留正值, 不能取整成 0 被当成"明确免心跳" (作者审查)。
+ */
+function parseCyc(v) {
+  if (v == null) return -1
+  if (typeof v === 'string') {
+    var s = v.replace(/^\s+|\s+$/g, '')
+    if (!s) return -1
+    if (s === '0') return 0
+    var n = Number(s)
+    return isFinite(n) && n > 0 ? n : -1
+  }
+  /* 布尔/数组等不能经 Number() 变成 0 而后被误当成"明确免心跳" */
+  if (typeof v !== 'number') return -1
+  return isFinite(v) && v >= 0 ? v : -1
 }
 
 function numOrZero(v) {
@@ -728,10 +1218,14 @@ async function queryStat(serverBase, o) {
   var state = (o && o.state) || {}
   var hb = state && state.hb
   if (!hb || !hb.userDevPort) return { ok: false }
-  /* 服务器要求的心跳周期由 heartBeatCyc 下发; 框架固定 30s 调一次,
-   * 这里按 60% 周期节流, 既保持存活又不过度请求 (默认 60000ms -> 实际约每 60s 一次) */
+  /* HAR 实测: 本环境登录返回 heartBeatCyc=0 —— 服务端明确不要求心跳, 跳过以免多余请求.
+   * 只有明确 0 才跳过; 字段缺失(-1/未知) 仍按默认周期保活 (审查 M3) */
+  if (hb.heartBeatCyc === 0) return { ok: true, stat: 0 }
+  /* 服务器要求的心跳周期由 heartBeatCyc 下发; 框架固定 30s 调一次.
+   * 按周期的一半节流: cyc=60000 -> 每 30s 发一次(留余量, 避免恰好压在周期线上) (审查 M2) */
+  var cyc = hb.heartBeatCyc > 0 ? hb.heartBeatCyc : 60000
   var now = Date.now()
-  if (hb.heartBeatCyc > 0 && hb.lastAt && now - hb.lastAt < hb.heartBeatCyc * 0.6) {
+  if (hb.lastAt && now - hb.lastAt < cyc * 0.5) {
     return { ok: true, stat: 0 }
   }
   if (hb.heartBeatCyc > 0 && hb.heartBeatCyc < 30000) {

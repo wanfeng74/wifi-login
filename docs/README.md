@@ -12,6 +12,7 @@
 | [panabit-api](panabit-api.md) | Panabit Portal 协议（端点 / 参数 / 返回码 / 密码加密） | 适配器开发者 |
 | [h3c-imc-portal](h3c-imc-portal.md) | H3C iMC Portal 协议取证与真机实验记录 | 适配器开发者 |
 | [cvi-jsapi-http](cvi-jsapi-http.md) | 32 位固件 `$falcon.jsapi.http` 实测记录 | 平台层维护者 |
+| [firmware-runtime-regressions](firmware-runtime-regressions.md) | CVI / RK 回退公共逻辑、回归复现与验证边界（未发布） | 平台层维护者 |
 | [feedback-api](feedback-api.md) | BUG 反馈服务接口契约（官网与工单） | 反馈服务维护者 |
 | [CHANGELOG](../CHANGELOG.md) | 逐版本变更 | 所有人 |
 
