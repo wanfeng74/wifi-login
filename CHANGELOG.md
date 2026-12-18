@@ -4,6 +4,24 @@
 
 ---
 
+## [1.2.6] - 2026-12-18
+
+按作者（xiroic-x）第三轮审查修复，并补 CVI 存储模块测试。
+
+### Fixed — 阻塞问题
+- **RK 保存失败不再先删旧库**：`store.js` 原生文件写失败时，先 `kvSet` 备用 KV 并**回读校验**，确认成功后才删除旧文件；KV 写失败/回读不符 → 保留旧文件并返回 false；删除失败仍如实返回 false。新增「旧文件写失败 + 删除可用 + KV 失败 → 旧文件原样保留」用例。
+- **CVI 账号写失败不再报成功**：`store-cvi.write()` 返回真实 `kvCall` 结果，仅账号本体写成功后更新 `_memText`；`store-core.write()` 的 `_memory.rev`/`_watermark` 改为账号本体确认写成后才更新；`markRevision()` 检查 `io.writeKey()` 返回值，水位未持久化时如实返回失败、不推进内存水位。顺带修复基线缺陷 `store-cvi.read()` 漏传 `KV_KEY`（`getItem(undefined)`）。新增 `test/store-cvi.test.mjs`（真正加载 `platform/store-cvi.js`）。
+- **`apiVersion()` 超时不再把密码降级进 URL**：`canSendPostBody()` 区分「旧库没有 `apiVersion` 方法 → false（首次 query+body 双写）」与「有方法但超时/报错 → true（按新库 body-only 发一次，密码不进 URL）」；新增超时场景登录 URL 不含 `userPwd` 的断言。
+
+### Fixed — 建议项
+- `primaryKvReady()` 与 `store-core.falconStorage()` 判定统一（只有 `getItem/getStorage` 命名空间才算权威源；只有 `get/set` 时仍镜像写）。
+- `parseCyc` 保留正小数：`0.5` / `"0.5"` 不再取整成 `0` 被当成「明确免心跳」，新增数值/字符串用例。
+- `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`（入口 `custom_init_jsapis` 已有 default visibility），构建期断言 `Panet::*` 不出现在动态符号表。
+- README/about 移除 fork 维护说明（上游界面保持中立；fork 信息仅放 Release 说明）。
+
+### Tests
+- 离线 **117 项**：`h3c-imc 38` + `backend-fallback 25` + `storage-consistency 25` + `store-cvi 3` + `firmware-runtime 15` + `multi-device 11`。
+
 ## [1.2.5] - 2026-12-16
 
 ### Fixed — 1.2.4 回归：登录成功后页面卡在「正在认证…」
@@ -12,8 +30,8 @@
 - **修复**：
   - `store.js` 仅在**没有权威源**（`$falcon.jsapi.storage` 不可用，即只有 `system_kv`/顶层 storage 等后备 KV）时才镜像写 KV；RK 有权威源时由 `store-core` 负责写，不再重复写 2 参 `setStorage`。
   - `fw-store` 的 `kvGet/kvSet/kvRemove` 统一加 1500ms 超时（与 `store-core` 的 `kvTimeout` 一致），任何原生 Promise 不 resolve 都不会再挂住保存/读取。
-  - `net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时，超时按旧库处理（走 query 双写，仍能登录）。
-- **测试**：新增「权威 KV 存在时不再镜像写（setItem 只调 1 次）」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用在超时内返回」及「apiVersion 挂起 800ms 回退旧库」用例；离线共 **109 项**。
+  - `net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时：方法存在但超时/报错时按新库处理（body-only），不把密码降级进 query（后续 1.2.6 明确该语义）。
+- **测试**：新增「权威 KV 存在时不再镜像写（setItem 只调 1 次）」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用在超时内返回」及「apiVersion 挂起不降级 query」用例；离线共 **109 项**。
 
 ## [1.2.4] - 2026-12-15
 
@@ -47,7 +65,7 @@
 - **M7 密码不再进 URL**：登录默认只把表单放 body（与浏览器 HAR 一致：URL 只有 `t=li&ifEmailAuth=false`）；仅首次失败重试时降级为 query+body 双写，兼容只发 query 的旧 `.so`；重试前重新取门户页与 `gvi`。`test/h3c-imc.test.mjs` 新增旧 `.so` 降级用例（共 28 项）。
 - **M6 日志账号打码**：`index.vue` 的 `[登录] user=` 与 `[配置] 已存账号=` 不再输出明文用户名（适配器日志此前已打码）。
 - **M9 检测/取配置耗时**：`/portal/` 变体 8s→6s；templatePage 6s 且总预算 10s；备用页 2s 且总预算 6s，避免串行 probe 拖到几十秒。
-- **M8 文档**：README/about 补充 1.2.x fork 维护说明；发布说明补充覆盖安装提示。
+- **M8 文档**：发布说明补充覆盖安装提示（README/about 的 fork 维护说明已在 1.2.6 按作者建议移除）。
 
 ### Upgrade
 - 若覆盖安装后 `.so` 仍为旧库（部分固件会保留旧库），建议先卸载再安装；本版首次登录默认 body-only，旧 `.so` 会在重试时自动降级 query 双写。

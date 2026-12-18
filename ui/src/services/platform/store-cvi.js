@@ -47,7 +47,8 @@ async function kvCall(names, key, val) {
 
 var api = createStore({
   read: async function () {
-    var r = await kvCall(['getItem', 'get', 'getValue', 'read'])
+    /* 必须传 KV_KEY: 之前漏了 key, 走 $jsapi.system_kv 时会 getItem(undefined) (基线缺陷, 顺带修复) */
+    var r = await kvCall(['getItem', 'get', 'getValue', 'read'], KV_KEY)
     if (!r.ok) return _memText
     var v = r.value
     if (v == null) return _memText
@@ -69,7 +70,10 @@ var api = createStore({
   },
 
   write: async function (text) {
+    /* 必须返回真实的 kvCall 结果: 之前无条件 return true, 账号项写失败也被核心当成成功,
+     * 还会继续推进 account_rev 水位, 重启后新账号丢失且旧库可能被水位过滤 (作者审查 #2)。 */
     var r = await kvCall(['setItem', 'set', 'setValue', 'put'], KV_KEY, text)
+    if (!r.ok) return false
     _memText = text
     return true
   },

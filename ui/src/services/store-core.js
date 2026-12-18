@@ -309,10 +309,10 @@ export function createStore(io) {
       if (!Object.prototype.hasOwnProperty.call(_memory.accounts, k)) continue
       data.accounts[k] = encodeSlot(_memory.accounts[k])
     }
-    /* 会话内必须单调: 不写回 _memory 的话, 同一会话里连续两次写入会得到相同的 rev,
-     * 平局规则就可能把上一次的内容当成"同样新"而选中旧的。 */
-    _memory.rev = data.rev
-    if (nextRev > _watermark) _watermark = nextRev
+    /*
+     * 版本号/内存 rev 只在【账号本体确认写成】后才更新 (作者审查 #2):
+     * 之前先改 _memory.rev / _watermark, 写入失败时内存水位已经跑到前面。
+     */
     var text = JSON.stringify(data)
     /*
      * 权威源与副本:
@@ -342,7 +342,8 @@ export function createStore(io) {
      * 让读取回退到刚写好的文件; 清不掉就如实返回失败。
      */
     if (kvOk) {
-      await markRevision(data.rev)
+      if (!(await markRevision(data.rev))) return false
+      applyRev(data.rev)
       return true
     }
     if (ioOk) {
@@ -362,7 +363,8 @@ export function createStore(io) {
         kvState = 'unknown'
       }
       if (kvState === 'clean') {
-        await markRevision(data.rev)
+        if (!(await markRevision(data.rev))) return false
+        applyRev(data.rev)
         return true
       }
       var cleared = false
@@ -371,21 +373,41 @@ export function createStore(io) {
       } catch (e4) {
         cleared = false
       }
-      if (cleared) await markRevision(data.rev)
-      return cleared
+      if (cleared) {
+        if (!(await markRevision(data.rev))) return false
+        applyRev(data.rev)
+        return true
+      }
+      return false
     }
     return false
   }
 
+  /* 账号本体确认写成后, 才把 rev 写回内存与水位 (保证同一会话内单调递增) */
+  function applyRev(rev) {
+    _memory.rev = rev
+    if (rev > _watermark) _watermark = rev
+  }
+
   /*
-   * 记录"已知最新版本"。只在【这次写入确实成功】时调用 ——
-   * 若在完全失败时也记, 水位会跑到所有副本前面, 反而让真实数据被当成陈旧丢弃。
+   * 记录"已知最新版本"。只在【账号本体写成功】后调用; 必须检查 io.writeKey 的结果 ——
+   * 返回 false/抛异常都表示水位没有持久化, 不能悄悄忽略 (作者审查 #2):
+   * 此时不更新内存水位, 并让 write() 如实返回失败, 避免下次启动水位丢失后旧副本复活。
    */
   async function markRevision(rev) {
+    var ok = false
     try {
-      if (io.writeKey) await io.writeKey('account_rev', String(rev))
-      _watermark = Math.max(_watermark, Number(rev) || 0)
-    } catch (e) {}
+      if (io.writeKey) {
+        var r = await io.writeKey('account_rev', String(rev))
+        ok = r !== false
+      } else {
+        ok = true
+      }
+      if (ok) _watermark = Math.max(_watermark, Number(rev) || 0)
+    } catch (e) {
+      ok = false
+    }
+    return ok
   }
 
   /*

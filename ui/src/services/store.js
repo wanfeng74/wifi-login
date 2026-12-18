@@ -103,30 +103,34 @@ var api = createStore({
       return true
     }
     /*
-     * 原生文件写不成功: 不能只写 KV 就返回成功。
-     * 原生文件里【还留着旧内容】(清理场景下是旧密码), 而读取顺序是
-     * "先原生文件、后退固件 KV" —— 只写 KV 的话, 这次运行里内存视图显示已清除,
-     * 重启后却会从还在的原生文件里把旧密码读回来。
-     * 所以这里必须把原生文件一并删掉, 让两条路径都读不到旧数据。
+     * 原生文件写不成功 (旧文件还在, 可能可读不可写): 先把新账号库写进备用 KV 并【回读确认】,
+     * 成功后才删除旧文件 —— 否则旧文件已删、KV 又写失败/进程中断, 会丢掉最后一份账号库
+     * (作者审查 #1: 保存失败应保留旧数据)。删除失败仍如实返回失败 (旧文件残留, 但新 KV
+     * rev 更高, 读取时按 rev 取新)。
      */
-    /*
-     * 原生文件模块可用时, 必须先确认原生文件已被删除, 才允许写 KV 并报告成功。
-     * 删除失败时原生文件里还留着旧内容(可能是旧密码), 而读取顺序是
-     * "先原生文件、后退固件 KV" —— 此时若写 KV 并返回成功, 本次运行看起来已清除,
-     * 重启后却会从还在的原生文件里把旧密码读回来。
-     * 所以删除失败就如实返回失败, 并且【不写 KV】, 避免两条存储各说各话。
-     */
+    var kvOk = false
+    try { kvOk = await kvSet(ACCOUNT_KEY, text) } catch (e) {}
+    if (kvOk) {
+      /* 回读校验: 部分固件 setStorage 调得通但不存值, 不能凭返回值就删旧文件 */
+      try {
+        var back = await kvGet(ACCOUNT_KEY)
+        var bv = back && back.ok ? back.value : null
+        if (bv && typeof bv === 'object') bv = bv.value != null ? bv.value : bv[ACCOUNT_KEY]
+        kvOk = bv === text
+      } catch (e2) {
+        kvOk = false
+      }
+    }
+    if (!kvOk) return false
     if (c && p) {
       try {
         await c.removeFile(p)
-      } catch (e) {
+      } catch (e3) {
         return false
       }
     }
     _memText = text
-    var kvOk = false
-    try { kvOk = await kvSet(ACCOUNT_KEY, text) } catch (e) {}
-    return kvOk
+    return true
   },
 })
 
