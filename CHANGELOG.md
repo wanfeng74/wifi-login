@@ -57,6 +57,14 @@
   - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息只放 Release 说明）。
 - **测试**：新增 `test/store-cvi.test.mjs`（CVI 账号写失败/水位不推进/重启回读）；`storage-consistency` 增加「旧文件写失败+删除成功+KV 失败保留旧文件」「水位写失败如实报错」「只有 get/set 命名空间仍镜像」；全套离线用例 **117 项**（h3c-imc 38 / backend-fallback 25 / storage-consistency 25 / store-cvi 3 / firmware-runtime 15 / multi-device 11）。
 
+### Fixed — 第四轮 CodeRabbit 审查（2026-12-18）
+- **失败保存的版本号不能被复用**：`store-core` 单独维护已分配 rev，在异步写入前预留；即使账号正文已落盘而水位写失败导致保存返回 `false`，下一次不同内容的写入也使用更大 rev，避免旧文件与清理结果同版本并存。
+- **RK 水位读取取最大值**：`store.js readKey('account_rev')` 同时读取平台文件与备用 KV，取两者较大值。旧水位文件仍可读但无法改写、新版水位已写入 KV 时，重启不会再让旧账号文件通过筛选。
+- **CVI KV 调用限时**：`platform/store-cvi.js` 的每次 KV 调用加 1500ms 上限，`system_kv` 原生 Promise 永远不结算时保存/清理不会挂住。
+- **清理页处理失败**：`cleanUp.vue` 检查 `clearAllAccounts().ok`；失败时显示「清除账号失败，请重试」，按钮变为「重试」并保留页面可重试；成功时才继续删除日志/缓存。
+- **H3C 健壮性**：模板页只接受 HTTP 2xx 且正文长度 ≥32；`gvi` 必须返回非空 `coded`，明确错误响应直接失败；`parseCyc` 在数值转换前拒绝布尔值/数组/对象；`sameHost` 拒绝 HTTPS→HTTP 的同主机降级，避免带会话 Cookie 的请求被发往明文地址。
+- **测试**：新增版本号预留、RK 文件/KV 水位取大、CVI KV 挂起、清理页后端返回值、gvi 缺失 coded/错误、模板页 404、parseCyc 非法类型用例；全套离线 **123 项**（`h3c-imc 41`、`backend-fallback 25`、`storage-consistency 27`、`store-cvi 4`、`firmware-runtime 15`、`multi-device 11`）。
+
 ### Native
 - `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出；新增 `apiVersion()`（=2，表示支持 POST body + 自定义头）。
 

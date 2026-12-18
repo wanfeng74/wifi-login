@@ -605,6 +605,79 @@ await test('watermark write failure is reported: save returns false and no water
   assert.equal(acc.username, 'wm1')
 })
 
+await test('a failed watermark write reserves its rev so the next clear cannot reuse it', async () => {
+  /* 第一次保存: 账号 KV 写失败、账号文件成功(rev=1)、水位写失败 -> save false。
+   * 同一会话随后清空: 账号 KV 与水位成功、文件只读 -> 必须使用 rev=2, 不能复用已写出的 rev=1。 */
+  const files = new Map()
+  const values = new Map()
+  let denyAccountKv = true
+  let failWatermarkKv = true
+  let fileReadOnly = false
+  const storage = {
+    getItem(k) {
+      const key = typeof k === 'object' && k ? k.key : k
+      return values.get(key) || ''
+    },
+    setItem(k, v) {
+      const key = typeof k === 'object' && k ? k.key : k
+      if (key === 'wifi_account' && denyAccountKv) throw new Error('EIO')
+      if (key === 'wifi_kv_account_rev' && failWatermarkKv) throw new Error('EIO')
+      values.set(key, v)
+      return true
+    },
+    removeItem(k) { values.delete(typeof k === 'object' && k ? k.key : k); return true },
+  }
+  const native = {
+    readFile: async (p) => { if (!files.has(p)) throw new Error('missing'); return files.get(p) },
+    writeFile: async (p, text) => {
+      const sp = String(p)
+      if (fileReadOnly && sp.endsWith('wifi_account.json')) throw new Error('EACCES')
+      if (sp.endsWith('account_rev.json')) throw new Error('EACCES')
+      files.set(p, text)
+    },
+    removeFile: async (p) => {
+      if (fileReadOnly && String(p).endsWith('wifi_account.json')) throw new Error('EACCES')
+      files.delete(p)
+    },
+  }
+  const store = await freshStore({ native, firmwareStorage: storage })
+  assert.equal(await store.saveAccount({ username: 'old', password: 'oldpw', remember: true }, 'OldNet'), false)
+  const firstFile = JSON.parse(files.get('/data/app/wifi_account.json'))
+  assert.equal(firstFile.rev, 1, '失败保存的账号文件已使用 rev=1')
+  /* 随后清理: 账号 KV 与水位可写, 但旧账号文件仍只读 (无法改写/删除) */
+  denyAccountKv = false
+  failWatermarkKv = false
+  fileReadOnly = true
+  assert.equal(await store.clearAccount('OldNet'), true)
+  const clearedDoc = JSON.parse(values.get('wifi_account'))
+  assert.equal(clearedDoc.rev, 2, '水位失败不能导致下一次不同内容复用已写出的 rev')
+  assert.equal(JSON.parse(files.get('/data/app/wifi_account.json')).rev, 1, '旧文件仍是 rev=1')
+})
+
+await test('RK watermark read takes the larger of platform file and KV copies', async () => {
+  const files = new Map()
+  files.set('/data/app/wifi_account.json', JSON.stringify({
+    version: 2, rev: 1,
+    accounts: { OldNet: { username: 'old', password: 'oldpw', remember: true, adapter: '', server: '', updatedAt: 1 } },
+    ssid: 'OldNet', serverBase: '',
+  }))
+  files.set('/data/app/account_rev.json', '1')
+  const values = new Map([['wifi_kv_account_rev', '2']])
+  const storage = {
+    getItem(k) { return values.get(typeof k === 'object' && k ? k.key : k) || '' },
+    setItem(k, v) { values.set(typeof k === 'object' && k ? k.key : k, v); return true },
+    removeItem(k) { values.delete(typeof k === 'object' && k ? k.key : k); return true },
+  }
+  const native = {
+    readFile: async (p) => { if (!files.has(p)) throw new Error('missing'); return files.get(p) },
+    writeFile: async () => { throw new Error('EACCES') },
+    removeFile: async () => { throw new Error('EACCES') },
+  }
+  const store = await freshStore({ native, firmwareStorage: storage })
+  const acc = await store.loadAccount('OldNet')
+  assert.equal(acc.username, '', '较新的 KV 水位(2)必须过滤 rev=1 的旧文件, 即使旧水位文件仍可读(1)')
+})
+
 await test('a get/set-only storage namespace is not authority: file save still mirrors the account', async () => {
   /* 只有 get/set 的 $falcon.jsapi.storage 不会被 store-core 写; primaryKvReady 不能算它 */
   const values = new Map()

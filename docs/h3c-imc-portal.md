@@ -917,3 +917,11 @@ HTTPS 门户 (原生层不支持 TLS, §6.3); 验证码/短信/动态口令 (ADA
 - **测试**：离线 **117 项**（`h3c-imc 38`、`backend-fallback 25`、`storage-consistency 25`、`store-cvi 3`、
   `firmware-runtime 15`、`multi-device 11`）。
 
+
+### 12.10 第四轮 CodeRabbit 审查修复（维护者，2026-12-18）
+
+- **版本号预留**：`store-core` 单独维护 `_allocatedRev`，写入前预留版本号；账号正文已落盘但水位写失败（保存返回 false）后，下一次写入仍使用更大 rev，避免不同内容共用一代次。
+- **RK 水位读取**：`store.js` 读 `account_rev` 时同时检查平台文件与备用 KV 并取较大值；重启时不会因旧水位文件可读而让旧账号文件通过筛选。
+- **CVI 超时与清理页**：`platform/store-cvi.js` 每次 KV 调用 1500ms 超时；`cleanUp.vue` 检查 `clearAllAccounts().ok`，失败显示「清除账号失败，请重试」并允许原地重试，成功才继续清日志/缓存。
+- **H3C 输入校验**：模板页只接受 HTTP 2xx 且正文 ≥32 字节；`gvi` 拒绝缺少 `coded` 或 `errorNumber` 非成功值的响应；`parseCyc` 拒绝布尔/数组/对象（不将其转成 0 免心跳）；HTTPS 门户拒绝同主机 HTTP 模板页，防止手工合并的 Cookie 走明文。
+- **测试**：全套离线 **123 项**（`h3c-imc 41`、`backend-fallback 25`、`storage-consistency 27`、`store-cvi 4`、`firmware-runtime 15`、`multi-device 11`）。

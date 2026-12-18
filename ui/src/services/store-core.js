@@ -20,6 +20,10 @@ export function createStore(io) {
   /* 从 account_rev 水位读到的"已知最新版本"; 即使所有副本被水位过滤、内存被归一化为默认库,
    * 也要保留它作为下一次 rev 的下限 (否则新写入从 1 重编号, 会输给随后恢复的旧副本)。 */
   var _watermark = 0
+  /* 已分配给账号文档的最大 rev (不管这次保存最终是否成功/水位是否写成)。
+   * 账号正文与水位分开提交: 如果保存因水位失败而返回 false, 正文可能已经以 rev N 落进
+   * 某一侧存储; 下一次写入必须用 > N, 否则两份不同内容会共用同一版本号, 事后可能复活旧密码。 */
+  var _allocatedRev = 0
 
   function normalizeSsid(ssid) {
     var s = ssid == null ? '' : String(ssid)
@@ -282,6 +286,7 @@ export function createStore(io) {
     }
     /* 即使副本全被水位过滤/归一化为默认库, 也保留已知水位 (作为下次写入 rev 的下限) */
     if (markRev > _watermark) _watermark = markRev
+    if (markRev > _allocatedRev) _allocatedRev = markRev
     var best = null
     for (var i = 0; i < docs.length; i++) {
       var doc = docs[i]
@@ -292,12 +297,16 @@ export function createStore(io) {
     }
     _memory = normalize(best)
     if (Number(_memory.rev) > _watermark) _watermark = Number(_memory.rev) || 0
+    if (Number(_memory.rev) > _allocatedRev) _allocatedRev = Number(_memory.rev) || 0
     return _memory
   }
 
   async function write() {
-    /* 新版本 > 内存已知 rev 与水位下限 (CodeRabbit: 水位过滤后不能从 1 重编号) */
-    var nextRev = Math.max(Number(_memory.rev) || 0, _watermark) + 1
+    /* 版本号在异步写入前预留: 必须严格大于已提交水位、内存已知 rev 以及本会话已分配过的
+     * 最大 rev。水位写入失败时保存会返回 false, 但账号正文可能已经用这个 rev 落盘;
+     * 复用同一版本号会让下一次不同内容的写入输给旧副本, 旧密码可能复活。 */
+    var nextRev = Math.max(Number(_memory.rev) || 0, _watermark, _allocatedRev) + 1
+    _allocatedRev = nextRev
     var data = {
       version: SCHEMA_VERSION,
       rev: nextRev,
@@ -387,6 +396,7 @@ export function createStore(io) {
   function applyRev(rev) {
     _memory.rev = rev
     if (rev > _watermark) _watermark = rev
+    if (rev > _allocatedRev) _allocatedRev = rev
   }
 
   /*

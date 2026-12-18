@@ -665,7 +665,13 @@ function absoluteUrl(pageUrl, path) {
 function sameHost(a, b) {
   var ha = String(a || '').replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
   var hb = String(b || '').replace(/^https?:\/\//i, '').split('/')[0].toLowerCase()
-  return !!ha && ha === hb
+  if (!ha || ha !== hb) return false
+  /* 会话 Cookie 是手工合并的, 不保留 Secure 约束: HTTPS 门户不得把带 Cookie 的请求
+   * 降级到同主机的 HTTP 地址。HTTP -> HTTPS 升级仍允许。 */
+  var sa = /^(https?):\/\//i.exec(String(a || ''))
+  var sb = /^(https?):\/\//i.exec(String(b || ''))
+  if (sa && sb && sa[1].toLowerCase() === 'https' && sb[1].toLowerCase() === 'http') return false
+  return true
 }
 
 /*
@@ -751,7 +757,8 @@ async function fetchPortalPage(serverBase, p, state) {
       diag('取登录页跳过(已超过时间预算): ' + tplUrl2.slice(0, 80))
     } else {
       var tres = await send({ url: tplUrl2, timeout: 6, headers: pageHeaders(chosen.url) })
-      if (tres.ok && (tres.text || '').length >= 32) {
+      var tplStatus = Number(tres && tres.statusCode) || 0
+      if (tres.ok && tplStatus >= 200 && tplStatus < 300 && (tres.text || '').length >= 32) {
         absorb(tres)
         page = tres.text
         res2 = tres
@@ -1011,9 +1018,18 @@ async function fetchGvi(serverBase, state) {
   }
   /* 审查 I3: gvi 响应可能下发/刷新会话 Cookie, 与 coded 绑定, 必须合并进后续登录请求 */
   if (state) state.cookie = mergeCookie((state && state.cookie) || '', cookiesFrom(res))
-  diag('gvi codeT=' + (json.codeT || '-') + ' vCode=' + (json.vCode || '-') + ' coded=' + (json.coded ? '有' : '无'))
+  var coded = json.coded != null ? String(json.coded) : ''
+  if (json.errorNumber != null && String(json.errorNumber) !== '1') {
+    diag('gvi 返回错误 errorNumber=' + json.errorNumber)
+    return null
+  }
+  if (!coded) {
+    diag('gvi 未返回有效 coded')
+    return null
+  }
+  diag('gvi codeT=' + (json.codeT || '-') + ' vCode=' + (json.vCode || '-') + ' coded=' + (coded ? '有' : '无'))
   /* HAR 实测: 真实提交是 valCode 为空 + valCodeD=coded; 不用把 vCode 填进表单 */
-  return { valCode: '', valCodeD: json.coded || '' }
+  return { valCode: '', valCodeD: coded }
 }
 
 /* 日志里的账号打码 (审查 M6: 不把明文用户名写进落盘日志) */
@@ -1183,8 +1199,9 @@ function parseCyc(v) {
     var n = Number(s)
     return isFinite(n) && n > 0 ? n : -1
   }
-  var m = Number(v)
-  return isFinite(m) && m >= 0 ? m : -1
+  /* 布尔/数组等不能经 Number() 变成 0 而后被误当成"明确免心跳" */
+  if (typeof v !== 'number') return -1
+  return isFinite(v) && v >= 0 ? v : -1
 }
 
 function numOrZero(v) {

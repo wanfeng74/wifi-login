@@ -123,6 +123,12 @@ function startServer() {
             'Set-Cookie': 'JSESSIONID=abc123; Path=/',
           })
         }
+        if (mockMode === 'tpl404') {
+          /* 302 指向模板页, 但模板页返回 404 长正文: 不能把它当登录页, 应继续备用页发现 */
+          return send(302, '', {
+            Location: '/portal/templatePage/20230531095629556/login_custom.jsp?userip=10.65.191.226&userurl=http://x/',
+          })
+        }
         return send(200, LOGIN_PAGE, {
           'Set-Cookie': ['JSESSIONID=abc123; Path=/; HttpOnly', 'i_p_c_op=false; Path=/', 'i_p_c_un=U; Path=/'],
         })
@@ -133,12 +139,15 @@ function startServer() {
         if (mockMode === 'cookieTpl' && !/JSESSIONID=abc123/.test(cookie)) {
           return send(403, 'missing session cookie')
         }
+        if (mockMode === 'tpl404') {
+          return send(404, '<html><body>' + '模板页错误页内容'.repeat(20) + '</body></html>')
+        }
         return send(200, LOGIN_PAGE)
       }
 
       /* 备用登录页 (index_default.jsp / login.jsp 等): 用于 /portal/ 空体场景 */
       if (req.method === 'GET' && (url.pathname === '/portal/index_default.jsp' || url.pathname === '/portal/login.jsp' || url.pathname === '/portal/default.jsp' || url.pathname === '/portal/portal.jsp')) {
-        if (mockMode === 'emptyPortal' || mockMode === 'alt404') {
+        if (mockMode === 'emptyPortal' || mockMode === 'alt404' || mockMode === 'tpl404') {
           if (url.pathname === '/portal/index_default.jsp' && mockMode === 'alt404') {
             /* 404 页面即使正文很长也不能被当成登录页 */
             return send(404, '<html><body>' + '错误页内容'.repeat(20) + '</body></html>')
@@ -156,6 +165,16 @@ function startServer() {
           return send(200, '<html><head><title>验证码服务错误</title></head></html>', {
             'Set-Cookie': 'GSID=SECRET_GVI_COOKIE; Path=/',
           })
+        }
+        if (mockMode === 'gviEmpty') {
+          /* gvi 返回成功 JSON 但缺 coded: 不能继续提交空 valCodeD */
+          return send(200, encPayload({ codeT: '0', vCode: 'abcd', errorNumber: '1' }), {
+            'Set-Cookie': 'GSID=gviempty; Path=/',
+          })
+        }
+        if (mockMode === 'gviErr') {
+          /* gvi 明确报错: 即使带 coded 也不应继续登录 */
+          return send(200, encPayload({ codeT: '0', coded: 'SHOULD_NOT_USE', errorNumber: '-1' }))
         }
         /* gvi 响应带会话 Cookie: 验证适配器把 Set-Cookie 合并进后续登录请求 */
         return send(200, encPayload({ codeT: '0', coded: 'CODED123==', vCode: 'abcd', errorNumber: '1' }), {
@@ -316,7 +335,7 @@ function loadAdapter() {
     'describeErr',
     'log',
     'canSendPostBody',
-    code + '\nreturn { h3cImc, b64Encode, b64Decode, enc, decodePayload, parsePageConf, failMsg, htmlErrorInfo }'
+    code + '\nreturn { h3cImc, b64Encode, b64Decode, enc, decodePayload, parsePageConf, failMsg, htmlErrorInfo, parseCyc }'
   )
   return factory(
     nodeRequest,
@@ -735,6 +754,47 @@ test('gvi 失败: 明确失败不提交登录 POST, 且日志脱敏 Set-Cookie',
   } finally {
     mockMode = 'normal'
   }
+})
+
+test('gvi 无 coded / 明确错误: 不提交登录 POST', async () => {
+  for (const mode of ['gviEmpty', 'gviErr']) {
+    mockMode = mode
+    try {
+      const state = {}
+      await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+      const before = captured.length
+      const r = await A.h3cImc.login(serverBase, { params: { userip: '10.65.191.226', userurl: 'http://x/' }, username: '20230101', password: '123456', remember: false, state })
+      assert.equal(r.ok, false, mode + ' 应失败')
+      assert.match(r.msg, /验证码/)
+      assert.equal(state.captcha, null)
+      const posts = captured.slice(before).filter((c) => c.method === 'POST' && /t=li/.test(c.search))
+      assert.equal(posts.length, 0, mode + ' 不应提交登录 POST: ' + posts.length)
+    } finally {
+      mockMode = 'normal'
+    }
+  }
+})
+
+test('templatePage 404 长正文不被当登录页, 继续备用页发现', async () => {
+  mockMode = 'tpl404'
+  try {
+    const state = {}
+    const r = await A.h3cImc.loadConf(serverBase, { userip: '10.65.191.226', userurl: 'http://x/' }, state)
+    assert.equal(r.status, 'ready')
+    assert.equal(state.pageFields.customPageId, '110', '应采纳备用页的 customPageId')
+  } finally {
+    mockMode = 'normal'
+  }
+})
+
+test('parseCyc 拒绝布尔值与数组, 不把它们当明确免心跳', () => {
+  assert.equal(A.parseCyc(false), -1)
+  assert.equal(A.parseCyc(true), -1)
+  assert.equal(A.parseCyc([]), -1)
+  assert.equal(A.parseCyc([0]), -1)
+  assert.equal(A.parseCyc({}), -1)
+  assert.equal(A.parseCyc(0.5), 0.5)
+  assert.equal(A.parseCyc('0.5'), 0.5)
 })
 
 test('htmlErrorInfo: base64(encodeURIComponent(中文)) 也能还原', () => {

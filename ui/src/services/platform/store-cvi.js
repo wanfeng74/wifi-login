@@ -28,6 +28,32 @@ function client() {
   return _kv || null
 }
 
+/* 原生 Promise 可能永远不结算: 与 fw-store 一样每次调用限时, 否则保存/清理会一直挂住。 */
+function withTimeout(p, ms) {
+  return new Promise(function (resolve, reject) {
+    var done = false
+    var t = setTimeout(function () {
+      if (done) return
+      done = true
+      reject(new Error('kv timeout'))
+    }, ms || 1500)
+    Promise.resolve(p).then(
+      function (v) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        resolve(v)
+      },
+      function (e) {
+        if (done) return
+        done = true
+        clearTimeout(t)
+        reject(e)
+      }
+    )
+  })
+}
+
 async function kvCall(names, key, val) {
   var c = client()
   if (!c) return { ok: false }
@@ -36,7 +62,7 @@ async function kvCall(names, key, val) {
     if (typeof fn !== 'function') continue
     try {
       var r = val === undefined ? fn.call(c, key) : fn.call(c, key, val)
-      if (r && typeof r.then === 'function') r = await r
+      if (r && typeof r.then === 'function') r = await withTimeout(r, 1500)
       return { ok: true, value: r }
     } catch (e) {
       /* 方法名在但签名不符: 试下一个 */

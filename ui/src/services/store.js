@@ -58,6 +58,37 @@ var api = createStore({
   readKey: async function (name) {
     var d = dataDir()
     var c = await client()
+    if (name === 'account_rev') {
+      /*
+       * 水位是"取最大值"语义: 文件写不进去时 writeKey 会退回备用 KV,
+       * 所以读取时两处都要看, 取更大的那个。只看文件会把旧水位交出去,
+       * 让旧账号文件在账号 KV 暂时不可用时重新通过筛选 (CodeRabbit)。
+       */
+      var best = 0
+      var got = false
+      if (c && d) {
+        try {
+          var ft = await c.readFile(d + '/' + name + '.json')
+          var fn = Number(ft)
+          if (isFinite(fn) && fn > 0) {
+            best = fn
+            got = true
+          }
+        } catch (e) {}
+      }
+      try {
+        var r = await kvGet(subKey(name))
+        if (r && r.ok && r.value != null) {
+          var kt = typeof r.value === 'string' ? r.value : JSON.stringify(r.value)
+          var kn = Number(kt)
+          if (isFinite(kn) && kn > 0) {
+            if (kn > best) best = kn
+            got = true
+          }
+        }
+      } catch (e2) {}
+      return got ? String(best) : ''
+    }
     if (c && d) {
       try {
         return await c.readFile(d + '/' + name + '.json')

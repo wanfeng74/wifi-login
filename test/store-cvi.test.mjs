@@ -124,6 +124,19 @@ await test('CVI: watermark write failure makes save report false and keeps in-me
   assert.equal(acc.password, 'p2')
 })
 
+await test('CVI: hanging system_kv Promise is bounded (no indefinite save hang)', async () => {
+  const kv = {
+    getItem() { return null },
+    setItem() { return new Promise(() => {}) },
+  }
+  const store = await loadStore(kv)
+  const t0 = Date.now()
+  const ok = await store.saveAccount({ username: 'hang', password: 'x', remember: true }, 'HangNet')
+  const spent = Date.now() - t0
+  assert.equal(ok, false, '写入永远不结算时不能报成功')
+  assert.ok(spent < 6000, 'KV 调用必须有超时上限, 实际耗时 ' + spent + 'ms')
+})
+
 delete globalThis.$jsapi
 delete globalThis.$falcon
 await fs.rm(tmp, { recursive: true, force: true })
