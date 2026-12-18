@@ -4,7 +4,16 @@
 
 ---
 
-## [Unreleased]
+## [1.1.6.2] - 2026-12-18
+
+> **测试版（prerelease）**。版本规则：正式版为三段（x.y.z），测试版在前一个正式版基础上
+> 追加第四段（x.y.z.w，如 1.1.6 → 1.1.6.2）。测试版不标记 latest，正式版始终是三段号。
+> 本版通过 #12 合入 #11 的运行时修复，并新增 H3C iMC 登录与 RK/CVI 固件 HTTP 修复。
+
+### 相关 PR 与致谢
+- #11 —— @xiroic-x：CVI 运行时修复、固件 HTTP/KV 降级、记住密码存储持久化（提交已包含在 #12 中一并合入）
+- #12 —— @wanfeng74：H3C iMC 登录移植、RK/CVI 固件 HTTP header/data 修复、真机验证
+- 审查与补充修复：CodeRabbit 各轮审查、维护者复现修复（存储失败路径、版本水位、CVI KV 超时、H3C 输入校验）
 
 基于上游 `fix/cvi-runtime-parity`（#11）分支：在保留 #11 运行时修复的同时重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。
 
@@ -69,7 +78,7 @@
 - `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出；新增 `apiVersion()`（=2，表示支持 POST body + 自定义头）。
 
 ### Tests / Docs
-- 新增 `test/h3c-imc.test.mjs`（38 项 H3C 适配器离线回归）；`backend-fallback` 25 项；`storage-consistency` 25 项；`store-cvi` 3 项；全套离线测试 117 项。
+- 新增 `test/h3c-imc.test.mjs`（41 项 H3C 适配器离线回归）；`backend-fallback` 25 项；`storage-consistency` 27 项；`store-cvi` 4 项；`firmware-runtime` 15 项；`multi-device` 11 项；全套离线测试 123 项。
 - `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头 / 审查修复章节（标注 HAR 证据）。
 - README/about 不包含 fork 维护说明（上游界面保持中立；fork 发布信息只在 Release 说明）。
 
