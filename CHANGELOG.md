@@ -53,7 +53,7 @@
 - **建议**：
   - `primaryKvReady()` 与 `store-core.falconStorage()` 判定统一（仅 `getItem/getStorage` 才算权威源；只有 `get/set` 时仍镜像写）。
   - `parseCyc` 保留正小数：`0.5`/`"0.5"` 不再取整成 `0` 被当成「明确免心跳」；新增数值/字符串用例。
-  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden`，只导出 `custom_init_jsapis`；新增构建期断言 `Panet::*` 不得出现在动态符号表。
+  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden` + 链接版本脚本 `native/panet/panet.map`：只导出 `custom_init_jsapis`（`-fvisibility=hidden` 仍会留下 `std::function` 模板弱符号，版本脚本是最终保证）；构建期断言动态符号表只有 `custom_init_jsapis`。
   - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息只放 Release 说明）。
 - **测试**：新增 `test/store-cvi.test.mjs`（CVI 账号写失败/水位不推进/重启回读）；`storage-consistency` 增加「旧文件写失败+删除成功+KV 失败保留旧文件」「水位写失败如实报错」「只有 get/set 命名空间仍镜像」；全套离线用例 **117 项**（h3c-imc 38 / backend-fallback 25 / storage-consistency 25 / store-cvi 3 / firmware-runtime 15 / multi-device 11）。
 
