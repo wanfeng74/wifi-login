@@ -6,102 +6,29 @@
 
 ## [1.1.6.2] - 2026-12-18
 
-> **测试版（prerelease）**。版本规则：正式版为三段（x.y.z），测试版在前一个正式版基础上
-> 追加第四段（x.y.z.w，如 1.1.6 → 1.1.6.2）。测试版不标记 latest，正式版始终是三段号。
+> **测试版（prerelease）**。版本规则：正式版为三段（x.y.z），测试版在前一个正式版基础上追加第四段（x.y.z.w）。测试版不标记 latest，正式版始终是三段号。
 > 本版通过 #12 合入 #11 的运行时修复，并新增 H3C iMC 登录与 RK/CVI 固件 HTTP 修复。
 
 ### 相关 PR 与致谢
-- #11 —— @xiroic-x：CVI 运行时修复、固件 HTTP/KV 降级、记住密码存储持久化（提交已包含在 #12 中一并合入）
-- #12 —— @wanfeng74：H3C iMC 登录移植、RK/CVI 固件 HTTP header/data 修复、真机验证
-- 审查与补充修复：CodeRabbit 各轮审查、维护者复现修复（存储失败路径、版本水位、CVI KV 超时、H3C 输入校验）
+- #9 —— @wanfeng74：H3C iMC 适配器初版与协议实现
+- #11 —— @xiroic-x：CVI 运行时修复、固件降级与「记住密码」持久化
+- #12 —— @wanfeng74：H3C iMC 登录移植、RK/CVI 固件 HTTP 修复与真机验证
 
-基于上游 `fix/cvi-runtime-parity`（#11）分支：在保留 #11 运行时修复的同时重新移植 H3C iMC 登录，并修复真机固件 HTTP 传参与审查项。
+### 新增
+- **H3C iMC 登录**：新增校园网 H3C iMC 门户认证，支持自动发现真实登录页、验证码、Cookie 会话、登录结果与心跳保活。
+- **原生库能力探测**：`panet` 新增 `apiVersion()`，旧 `.so` 与新库自动选择兼容的请求格式。
 
-### Added — H3C iMC 登录
-- **真实登录页发现**：从 `/portal/` 的 302 `Location` 或响应体里找 `/portal/templatePage/<id>/login_custom.jsp`，取回真实登录页并解析隐藏域（`customPageId`、`portalProxyIP/Port`、`pageType`、`pwdMode`、`appRootUrl` 等）。
-- **验证码流程**：登录前 `POST /portal/pws?t=gvi&regCodeType=0` 取 `coded`；登录提交 `valCode=`（空）+ `valCodeD=coded`（真机 HAR 实测）。
-- **AJAX 头与 Cookie**：`pws` 请求补 `X-Requested-With: XMLHttpRequest`、`Accept: text/plain, */*; q=0.01`、`Referer`（真实登录页）；Cookie `hello1` 使用网页端同款 JS `escape()` 风格（中文账号 `%uXXXX`）。
-- **成功判定**：登录/下线响应解码兼容 base64(percent JSON)、纯 JSON、percent JSON、JSONP；`errorNumber=1` 判成功；`heartBeatCyc=0` 时跳过心跳，字段缺失时仍按默认周期保活。
+### 修复
+- **固件 HTTP 请求头 / 表单丢失**：RK 与 CVI 固件请求改用真实的 `header`/`data` 选项，修复门户页取不到、登录表单为空和 204 响应误判。
+- **panet 空响应导致登录配置失败**：`panet` 返回 200 空正文时改用固件通道重试（GET/HEAD/OPTIONS），并保留不重放 POST 的安全策略。
+- **密码可能降级进 URL**：登录 POST 使用 body 发送；只有确认旧 `.so` 时才首次 query+body 双写，版本查询超时不再把密码放入 URL。
+- **CVI 系统信息与中文乱码**：修复 CVI 读取系统信息/版本失败、中文及补充字符乱码，以及固件 KV 方法丢失接收者的问题。
+- **「记住密码」无法保存或旧密码复活**：修复固件 KV 假成功、双写存储丢失副本、账号清理后旧密码重新出现等问题；保存失败时保留旧账号文件，清理页失败会明确提示并允许重试。
+- **H3C 登录健壮性**：模板页与验证码响应加强校验，Cookie 不会被发往 HTTPS 门户的同主机 HTTP 地址；心跳周期不会因非法值被误判为免心跳。
 
-### Fixed — 固件 HTTP 传参（真机实测，RK 4.34.0 与 CVI/X5 两支笔）
-- `$falcon.jsapi.http.request` 只读 **`header` 对象**与 **`data` 对象**（字符串值按 `k=v` 原样拼表单）；原实现传 `headers` 数组 + `body` 字符串会被固件直接忽略 → 请求头全丢、POST 表单为空（门户页/登录回空或短响应）。`platform/fw-http.js` 现在同时带 `header`/`data`（保留旧字段兼容旧固件/测试）。
-- 修复 CVI 与 RK 回退通道的 204 判定（先判 `error` 再取 `result`）。
-
-### Fixed — 回退、兼容与耗时
-- **panet 200 空 body 的幂等回退**：#10/#11 只在 panet 抛错时回退；真机校园网 iMC 动态页 panet 返回 `status=200 len=0`（不抛错），门户页为空 → manual。现 GET/HEAD/OPTIONS 空 body 会用固件通道再试一次（回退结果接受非空 body、204 空响应、带 `Location` 的空 3xx）；**panet 抛错或回退成功后**本次运行后续请求（含登录 POST）才改走固件通道（`_fwOnly`），回退失败/固件不存在时仍保留原生通道；`describeTransport()`/`backendStatus()` 反映实际通道。
-- **登录默认 body-only**：URL 只有 `t=li&ifEmailAuth=false`，密码不进 URL / 访问日志（与浏览器 HAR 一致）。旧 `.so`（无 `apiVersion`，只认 query）通过 `canSendPostBody()` 能力探测**首次即 query+body 双写**；登录 POST 只发一次，不自动重试/重放（失败由用户再次发起，重新取门户页与 `gvi`）。
-- **检测/取配置耗时**：`/portal/` 变体 6s、templatePage 6s（总预算 10s）、备用页 2s（总预算 6s），避免串行 probe 拖到几十秒。
-
-### Fixed — 审查项（#9 审查）
-- 回退通道不重放带副作用的 POST；中文响应不再按 latin1 取字节（固件已解码文本重新按 UTF-8 编码）。
-- `gvi` 响应下发的 `Set-Cookie` 合并进后续登录请求。
-- `decodePayload` 的 percent-only 形态按 UTF-8 还原中文；HTML 错误页里内嵌的 JS 对象不再被误判成响应 JSON。
-- `templatePage` 地址限定与门户同 host（防跨站 SSRF）。
-- 门户页为空时返回 `manual`（不再在无法确认的服务器上直接给登录表单）。
-- 心跳节流按周期一半发送（留余量）；区分 `heartBeatCyc=0`（明确免心跳）与缺失（未知，仍保活）。
-- 日志里的账号打码（适配器 + `index.vue` 的 `[登录] user=`、`[配置] 已存账号=`）。
-
-### Fixed — 第二轮审查（CodeRabbit）
-- **页面会话贯穿**：`/portal/` 的 302+`Set-Cookie` 合并进会话，模板页/查询变体/备用页请求都带当前 `Cookie`；相对 `Location: templatePage/...` 按当前页面 URL（`/portal/`）解析；备用页只接受 2xx（404 长正文不再当登录页）；备用页隐藏域/配置写入 `state`，空 `/portal/` 不覆盖已发现配置；`loadConf`、登录与重试统一复用 `fetchPortalPage`。
-- **验证码**：每次登录先清空 `state.captcha`；`gvi` 获取失败明确报错、不提交旧 `coded`；登录 POST 不自动重试/重放。
-- **心跳**：只有明确 `0`/`"0"` 才免心跳；空串/非法/负数记为未知（`-1`）照常保活；`portalLink` 无效周期不覆盖顶层有效值。
-- **日志脱敏**：`diagResp` 不记录 `Set-Cookie` 值（仅记录存在性）；`htmlErrorInfo` 继续解 Base64 内的百分号编码。
-- **传输层**：回退成功前不禁用原生通道；回退保留 204 与带 `Location` 的 3xx；后端状态反映实际通道；新增 `canSendPostBody()`（新原生库 `apiVersion()=2`；旧 `.so` 无此方法 → 首次 query 双写）。
-- **存储（#11 范围，随本 PR 一并修）**：保留 `account_rev` 水位作为写入 rev 下限（水位过滤后不从 1 重编号）；`kvRead` 区分"确认缺失"与"读取失败/超时"（`unknown` 不能当干净）；`kvRemove` 回读失败不判成功；`store.js` 在文件写成功后恢复对后备 KV 的镜像写。
-
-### Fixed — 1.2.5 回归修复（登录成功后页面卡在「正在认证…」）
-- **现象**：校园网登录 POST 已成功（重进应用显示已认证），但页面一直停在「正在认证…」，日志没有 `[配置] 已记住账号`。
-- **根因**：第二轮审查为"文件写成功后镜像写后备 KV"在 `store.js` 文件写成功分支无条件 `await kvSet(ACCOUNT_KEY, text)`；`fw-store.kvSet` 只尝试 2 参 `setStorage(key, value)` 且无超时。RK 固件的 2 参 `setStorage` 可能很慢/不 resolve（`store-core.kvWrite` 有 1.5s 超时 + 对象形态兜底，1.2.3 能完成保存），镜像写把 `saveAccount` 永久挂住 → 登录后流程停在保存/复查之前。
-- **修复**：`store.js` 仅在**没有权威源**（`$falcon.jsapi.storage` 不可用，只有 `system_kv`/顶层 storage 等后备 KV）时才镜像写；`fw-store` 的 `kvGet/kvSet/kvRemove` 统一加 1500ms 超时；`net.js` 的 `canSendPostBody()` 对 `apiVersion()` 加 800ms 超时（方法存在但超时/失败仍按新库 body-only，不把密码降级进 URL）。
-- **测试**：新增「权威 KV 存在时不镜像写」「只有 `system_kv` 时仍镜像写」「挂起的 KV 调用限时返回」「apiVersion 挂起不降级 query」用例；离线共 **109 项**。
-
-### Fixed — 作者审查（xiroic-x，第三轮）
-- **阻塞 1（RK 保存失败丢旧库）**：`store.js` 原生文件写失败时改为**先写备用 KV 并回读确认**，成功后才删除旧文件；KV 写失败/回读不符时保留旧文件并返回 false；删除失败仍如实返回 false。
-- **阻塞 2（CVI 账号写失败仍报成功）**：`store-cvi.write()` 返回真实 `kvCall` 结果，只有账号本体写成功才更新 `_memText`；`store-core.write()` 的 `_memory.rev`/`_watermark` 改为账号本体确认写成后才更新；`markRevision()` 检查 `io.writeKey()` 返回值，水位未持久化时如实返回失败、不更新内存水位。顺带修复基线缺陷 `store-cvi.read()` 漏传 `KV_KEY`（`getItem(undefined)`）。
-- **阻塞 3（apiVersion 超时把密码送进 URL）**：`canSendPostBody()` 区分「旧库无 `apiVersion` 方法 → false（首次 query+body 双写）」与「有方法但超时/报错 → true（body-only 发一次，密码不进 URL）」，不再把超时当旧库；新增超时登录 URL 断言。
-- **建议**：
-  - `primaryKvReady()` 与 `store-core.falconStorage()` 判定统一（仅 `getItem/getStorage` 才算权威源；只有 `get/set` 时仍镜像写）。
-  - `parseCyc` 保留正小数：`0.5`/`"0.5"` 不再取整成 `0` 被当成「明确免心跳」；新增数值/字符串用例。
-  - `scripts/build-panet-universal.sh` 加 `-fvisibility=hidden` + 链接版本脚本 `native/panet/panet.map`：只导出 `custom_init_jsapis`（`-fvisibility=hidden` 仍会留下 `std::function` 模板弱符号，版本脚本是最终保证）；构建期断言动态符号表只有 `custom_init_jsapis`。
-  - README/about 移除 fork 维护说明（上游界面保持中立；fork 信息只放 Release 说明）。
-- **测试**：新增 `test/store-cvi.test.mjs`（CVI 账号写失败/水位不推进/重启回读）；`storage-consistency` 增加「旧文件写失败+删除成功+KV 失败保留旧文件」「水位写失败如实报错」「只有 get/set 命名空间仍镜像」；全套离线用例 **117 项**（h3c-imc 38 / backend-fallback 25 / storage-consistency 25 / store-cvi 3 / firmware-runtime 15 / multi-device 11）。
-
-### Fixed — 第四轮 CodeRabbit 审查（2026-12-18）
-- **失败保存的版本号不能被复用**：`store-core` 单独维护已分配 rev，在异步写入前预留；即使账号正文已落盘而水位写失败导致保存返回 `false`，下一次不同内容的写入也使用更大 rev，避免旧文件与清理结果同版本并存。
-- **RK 水位读取取最大值**：`store.js readKey('account_rev')` 同时读取平台文件与备用 KV，取两者较大值。旧水位文件仍可读但无法改写、新版水位已写入 KV 时，重启不会再让旧账号文件通过筛选。
-- **CVI KV 调用限时**：`platform/store-cvi.js` 的每次 KV 调用加 1500ms 上限，`system_kv` 原生 Promise 永远不结算时保存/清理不会挂住。
-- **清理页处理失败**：`cleanUp.vue` 检查 `clearAllAccounts().ok`；失败时显示「清除账号失败，请重试」，按钮变为「重试」并保留页面可重试；成功时才继续删除日志/缓存。
-- **H3C 健壮性**：模板页只接受 HTTP 2xx 且正文长度 ≥32；`gvi` 必须返回非空 `coded`，明确错误响应直接失败；`parseCyc` 在数值转换前拒绝布尔值/数组/对象；`sameHost` 拒绝 HTTPS→HTTP 的同主机降级，避免带会话 Cookie 的请求被发往明文地址。
-- **测试**：新增版本号预留、RK 文件/KV 水位取大、CVI KV 挂起、清理页后端返回值、gvi 缺失 coded/错误、模板页 404、parseCyc 非法类型用例；全套离线 **123 项**（`h3c-imc 41`、`backend-fallback 25`、`storage-consistency 27`、`store-cvi 4`、`firmware-runtime 15`、`multi-device 11`）。
-
-### Native
-- `panet`：chunked 解码兼容只带 `\n` 的块尾；显式 `User-Agent`/`Accept` 时不再重复追加默认头；chunk 长度用减法判界，避免 32 位溢出；新增 `apiVersion()`（=2，表示支持 POST body + 自定义头）。
-
-### Tests / Docs
-- 新增 `test/h3c-imc.test.mjs`（41 项 H3C 适配器离线回归）；`backend-fallback` 25 项；`storage-consistency` 27 项；`store-cvi` 4 项；`firmware-runtime` 15 项；`multi-device` 11 项；全套离线测试 123 项。
-- `docs/h3c-imc-portal.md` 增补 gvi 验证码 / templatePage / Cookie / AJAX 头 / 审查修复章节（标注 HAR 证据）。
-- README/about 不包含 fork 维护说明（上游界面保持中立；fork 发布信息只在 Release 说明）。
-
-### Fixed（来自 #11）
-- **修复「记住密码」从未真正保存**：固件 storage 的文档接口是 `setStorage/getStorage`，代码却把对象形态 `setItem({key,value})` 排在首位；它调得通、不抛错、实际写空值，于是写入被误判为成功，平台文件那条路永远走不到。真机取证：`data/preferences.json` 里 `wifi_account` 为空串、没有 `wifi_account.json`、每次启动日志恒为「已存账号=无」。现改为文档签名优先 + 写入回读校验，并且读不到时回退平台文件。
-- 修复空键值把另一侧真实数据永久挡住的问题（键存在但值为空串时不再算读到数据）。
-- 修复「权威源陈旧值掩盖新文件」：键值写失败而平台文件写成功时，旧键值会让重启读到旧密码。现在会先清掉陈旧键值再报成功，清不掉则如实报失败。
-- 存储改为**单调 rev 版本号**：每次写入自增，读取时取两侧中 rev 更大的一份。双写只有一侧落盘时（键值空壳 / 文件只读），另一侧的旧密码不会在后续读取时复活；这也消除了「键值写成功但文件写入与删除都失败」的残留风险。
-- 读不到键值（读失败/超时）不再被当作「没有陈旧值」，此时无法确认清理结果就如实报失败。
-- `rev` 在会话内单调递增（写入后回写 `_memory.rev`），连续保存/清除不会拿到相同版本号。
-- 新增**版本水位** `account_rev`：每次写成功后记录已知最新 rev，读取时比水位更旧的副本一律按陈旧丢弃，避免某一侧存储整体消失后旧密码复活。
-- 修复 CVI 系统信息读取的 `jsapi is not defined`，以及固件版本接口的错误接收者绑定。
-- 修复 CVI 固件 HTTP 响应中的中文及补充字符乱码。
-- 修复固件 KV 方法因丢失 `this` 而读写失败的问题。
-- 修复 UTF-8 编码器对落单代理项生成非法字节的问题。
-
-### Changed
-- RK 回退和 CVI 共用固件 HTTP 归一化，删除重复代码和空客户端函数。
-
-### CI
-- 修复「手动触发时指定具体机型必然失败」：`set -u` 下 jq 程序里的 `$k` 被 bash 当作
-  变量展开，直接报 `k: unbound variable`。选 `all` 时不经过这段，所以此前一直没暴露。
-- 新增固件平台覆盖构建回归测试及验证边界说明。
+### 优化
+- **登录探测耗时**：限制门户/模板页/备用页探测总时长，避免校园网门户识别串行等待过久。
+- **测试与发布**：离线测试覆盖 H3C 登录、固件 HTTP 回退、存储一致性与多机型构建；CI 五平台构建通过。
 
 ## [1.1.6.1] - 2026-12-06
 
