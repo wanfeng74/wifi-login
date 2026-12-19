@@ -1,9 +1,9 @@
 ---
-
-> 返回 [README](README.md) · 文档索引 [docs/README.md](docs/README.md)
 name: wifi-portal-adapter
 description: 为 WiFi 认证小程序 (wifi-login 仓库) 制作新的 Portal 适配器模块, 适配新的 WiFi 登入页面/认证系统。覆盖从网站分析到模块注册的全流程: 询问前端代码获取来源 (本地文件/浏览器)、探查设备加密能力 (不支持则告知无法制作)、分析认证协议、识别阻塞情形 (代码加密/验证码/后端绑定验证)、实现与注册适配器、真机验证。当用户要适配新的认证页、新的 Portal、其他厂商认证系统时使用。
 ---
+
+> 返回 [README](README.md) · 文档索引 [docs/README.md](docs/README.md)
 
 # WiFi Portal 适配器制作
 
@@ -98,12 +98,13 @@ curl/wget、mitmproxy/Fiddler/Charles）的具体提取步骤与完整性自查�
 ### 6. 注册与验证
 
 - 在 `registry.js` 的 `ADAPTERS` 数组注册（选择列表与自动识别随之生效）。
-- 本地：更新/运行 `test/` 注入桩测试（纯逻辑：match 评分、请求 URL 构造、
-  归一化分支）；`pnpm -C ui build` 编译检查。
+- 本地：更新/运行 `test/` 下的注入桩测试（纯逻辑：match 评分、请求 URL 构造、
+  归一化分支）；`test/h3c-imc.test.mjs` 可作为完整示例；`pnpm -C ui build` 编译检查。
 - 真机：安装 → 连目标认证网络 → 看日志 `[适配器] 自动识别 <id> score=<n>` →
   登录 → 复查放行；识别不出时走界面"认证类型"手选验证。
 - **Panabit 回归**：新适配器不得影响 Panabit 已验证行为（Panabit 网络下
   自动识别得分必须仍最高，登录/设备管理不回归）。
+- 数据处理遵循应用数据规范：业务数据只写 `$dataDir`；更新原生库时需要先卸载再安装并备份 `$dataDir`。
 
 ## 问题报告（全程要求）
 

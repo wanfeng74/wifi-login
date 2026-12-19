@@ -55,7 +55,9 @@
 - 发请求统一走 `request({ url, method, timeout, headers, body })`:
   **支持 POST 表单 body 与自定义请求头** (Referer/Cookie 等), 详见
   `ui/src/services/net.js` 与 `native/panet/panet.cpp` 的 `request()`。
-  注意设备侧 `.so` 需要 1.2.0+ (旧库会忽略 body/头, 只发 query, 适配器可做 query/body 双写兜底)。
+  设备侧 `.so` 的 POST 能力会通过 `canSendPostBody()` 检测：新库（`apiVersion() >= 2`）只发 body；
+  没有 `apiVersion` 的旧库首次即 query + body 双写（不靠失败重放）；查询超时/报错按新库处理。
+  纯固件平台（CVI）统一走固件 `$falcon.jsapi.http`，`canSendPostBody()` 恒为可发 body。
 - 页面不出现任何协议分支; 协议语义全部收口在适配器内。
 
 ## 开发全流程
@@ -212,14 +214,15 @@ wget -p -k -nH --cut-dirs=1 -A "Mozilla/5.0" \
 
 ### 6. 验证
 
-- 本地: `node test/*.test.mjs` (文本注入桩跑纯逻辑) + `pnpm -C ui build` 编译检查。
-  `test/run-h3c.mjs` 是"本地 mock 门户服务器 + 原样加载适配器源码"的完整示例,
-  可照它给新适配器写离线用例 (校验请求参数/编码/头/返回归一化/保活)。
+- 本地: `for f in test/*.test.mjs; do node "$f" || exit 1; done`（每个套件独立进程）+ `pnpm -C ui build` 编译检查。
+  `test/h3c-imc.test.mjs` 是"H3C 适配器本地 mock + 断言"的完整示例（41 项，覆盖识别评分、登录参数与
+  base64+URL 编码、Cookie 会话、错误码、验证码、心跳与下线），可参照它给新适配器写离线用例。
 - 注意本地构建用 Node 16/18 (Node ≥22 会因旧 webpack 插件报 `http_parser` 错误)。
 - 真机: 安装 → 连目标认证网络 → 看日志 `[适配器] 自动识别 <id> score=<n>` →
   登录 → 复查放行; 识别不出时走界面手选。
 - 涉及原生能力变更时 (如 POST body/自定义头), 需 CI 交叉编译新 `.so`, 且设备上
-  **先卸载再安装** (覆盖安装不会更新 `libs/*.so`)。
+  **先卸载再安装** (覆盖安装不会更新包内 `libs/<arch>/*.so`; 卸载前备份 `$dataDir`)。
+  安装后使用 `miniapp_cli start 8001865309000001` 启动，指定页面用裸页面名（如 `diag`）。
 - **Panabit 回归**: 新适配器不得影响 Panabit 已验证行为 (同一网络下 Panabit
   自动识别得分必须仍最高)。
 
