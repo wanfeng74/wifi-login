@@ -142,6 +142,7 @@ await test('全局注入 Panet 时可直接就绪 (无需动态 import)', async 
  * 注意: net.js 是 ESM, 一次进程内模块状态共享, 所以用子进程隔离每个用例。
  */
 const NET_URL = new URL('../ui/src/services/net.js', import.meta.url).href
+const PROBE_URL = new URL('../ui/src/services/probe.js', import.meta.url).href
 
 async function runNet(script) {
   const { spawnSync } = await import('node:child_process')
@@ -347,6 +348,65 @@ await test('回退结果保留带 Location 的空 3xx 重定向', async () => {
     const res = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
     if (res.statusCode !== 302) { console.error('statusCode=' + res.statusCode); process.exit(1) }
     if ((res.headers.location || '') !== '/login') { console.error('location=' + res.headers.location); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('原生瞬时失败后冷却期内仍走固件, 冷却后幂等请求重试原生并恢复状态', async () => {
+  const r = await runNet(`
+    let now = 1000000
+    Date.now = () => now
+    let nativeCalls = 0
+    let fwCalls = 0
+    let panetOk = false
+    globalThis.$falcon = { jsapi: { http: { request: async () => { fwCalls++; return { result: 'fw-body' } } } } }
+    globalThis.Panet = function () {
+      this.request = async (url, method) => {
+        nativeCalls++
+        if (!panetOk) throw new Error('dns resolve failed')
+        return { statusCode: 200, headers: [], body: Buffer.from('native-body').toString('base64') }
+      }
+    }
+    const { request, backendStatus, describeTransport } = await import('${NET_URL}')
+    const r1 = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (r1.text !== 'fw-body') { console.error('r1=' + r1.text); process.exit(1) }
+    if (backendStatus().nativeReady !== false) { console.error('失败后应暂时降级'); process.exit(1) }
+    panetOk = true
+    /* 冷却期内 POST 直接走固件, 不能再碰原生 */
+    const rp = await request({ url: 'http://example.test/login', method: 'POST', timeout: 5, body: 'p=x' })
+    if (rp.text !== 'fw-body') { console.error('rp=' + rp.text); process.exit(1) }
+    if (nativeCalls !== 1) { console.error('冷却期内不应重试原生, nativeCalls=' + nativeCalls); process.exit(1) }
+    if (fwCalls !== 2) { console.error('fwCalls=' + fwCalls); process.exit(1) }
+    /* 冷却结束, 幂等请求允许重试原生; 成功后应恢复原生状态 */
+    now += 6000
+    const r2 = await request({ url: 'http://example.test/', method: 'GET', timeout: 5 })
+    if (r2.text !== 'native-body') { console.error('r2=' + r2.text); process.exit(1) }
+    if (nativeCalls !== 2) { console.error('应重试原生, nativeCalls=' + nativeCalls); process.exit(1) }
+    if (backendStatus().nativeReady !== true) { console.error('恢复后应原生就绪'); process.exit(1) }
+    if (!/panet/.test(describeTransport())) { console.error('transport=' + describeTransport()); process.exit(1) }
+    /* 恢复后 POST 重新走原生 */
+    const rp2 = await request({ url: 'http://example.test/login', method: 'POST', timeout: 5, body: 'p=x' })
+    if (rp2.text !== 'native-body') { console.error('rp2=' + rp2.text); process.exit(1) }
+    if (nativeCalls !== 3 || fwCalls !== 2) { console.error('calls=' + nativeCalls + '/' + fwCalls); process.exit(1) }
+    console.log('ok')
+  `)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /ok/)
+})
+
+await test('检测报告把动态加载的 panet 报为可用', async () => {
+  const r = await runNet(`
+    globalThis.Panet = function () {
+      this.request = async () => ({ statusCode: 200, headers: [], body: '' })
+      this.systemInfo = async () => '{}'
+    }
+    const { nativeModules } = await import('${PROBE_URL}')
+    const mods = await nativeModules()
+    const p = mods.find((x) => x.name === 'panet')
+    if (!p || !p.ok) { console.error('mods=' + JSON.stringify(mods)); process.exit(1) }
+    if (!p.methods.includes('request')) { console.error('methods=' + JSON.stringify(p.methods)); process.exit(1) }
     console.log('ok')
   `)
   assert.equal(r.status, 0, r.stderr)

@@ -17,8 +17,40 @@ import { getPanet, backendState } from './platform/panet-native.js'
 import { fwRequest, httpModule, normalizeFirmwareRaw } from './platform/fw-http.js'
 import { log } from './logger.js'
 var _toldTransport = false
-/* panet 一旦出现异常/空响应, 本次运行后续请求直接走固件通道: 既避免每请求重试, 也保证登录 POST 不会被迫重放 */
+/*
+ * panet 出现异常/空响应且固件回退成功后, 本次运行暂时改走固件通道 (含登录 POST,
+ * 避免 POST 卡在 panet)。但这可能只是刚启动/刚连网时的瞬时错误 (例如 DNS 尚未就绪),
+ * 不能因此永久判定原生库不可用: 短暂冷却后允许幂等请求重新探测原生, 成功即恢复。
+ */
 var _fwOnly = false
+var _fwOnlyAt = 0
+var FW_ONLY_RETRY_MS = 5000
+function enterFwOnly() {
+  _fwOnly = true
+  _fwOnlyAt = Date.now()
+}
+function clearFwOnly() {
+  if (!_fwOnly) return
+  _fwOnly = false
+  _fwOnlyAt = 0
+  try { log('后端', '原生通道已恢复, 后续请求改走 panet') } catch (e) {}
+}
+/* 冷却期内只对幂等请求重试原生; POST 等仍直接走固件, 绝不重放原生请求 */
+function shouldTryNative(method) {
+  if (!_fwOnly) return true
+  if (!isIdempotent(method)) return false
+  return Date.now() - _fwOnlyAt >= FW_ONLY_RETRY_MS
+}
+/* 判断一次原生响应是否真的可用; 200/0 + 空 body 属于 panet 已知异常形态 */
+function nativeResponseUsable(res) {
+  if (!res) return false
+  var st = Number(res.statusCode) || 0
+  var body = res.body
+  var len = 0
+  if (typeof body === 'string') len = body.length
+  else if (body && body.length != null) len = body.length
+  return !((st === 200 || st === 0) && len === 0)
+}
 
 /* base64 -> bytes; 预建 128 项查表, 大响应体下比 indexOf 快 */
 var B64_INDEX = null
@@ -219,7 +251,7 @@ var request = createRequest(async function (ctx) {
   function expired() {
     return Date.now() > deadline
   }
-  var c = _fwOnly ? null : await getPanet()
+  var c = shouldTryNative(ctx.method) ? await getPanet() : null
   if (expired()) throw new Error('请求超时（等待后端就绪已超过时限，未发出请求）')
   if (c && typeof c.request === 'function') {
     if (!_toldTransport) {
@@ -257,9 +289,11 @@ var request = createRequest(async function (ctx) {
       /* 只有固件回退真正成功, 才把本次运行后续请求切到固件通道;
        * 回退失败/不存在时保持原生通道, 下次请求仍会重新尝试原生 (CodeRabbit: 不要在回退成功前禁用原生)。 */
       var fb = await fwRequest(ctx)
-      _fwOnly = true
+      enterFwOnly()
       return normalizeFirmwareRaw(fb, ctx.maxBytes)
     }
+    /* 冷却后重试原生成功, 恢复原生通道 (空响应不算成功, 继续留在固件通道) */
+    if (_fwOnly && nativeResponseUsable(res)) clearFwOnly()
     /*
      * panet 返回 200 但 body 为空 (真机校园网 iMC 动态页实测出现过): 对幂等方法
      * 再用固件通道试一次; 非幂等(POST 等)不重放, 避免重复提交凭据。
@@ -273,7 +307,7 @@ var request = createRequest(async function (ctx) {
           var fb2 = await fwRequest(ctx)
           var norm2 = normalizeFirmwareRaw(fb2, ctx.maxBytes)
           if (fwFallbackUseful(norm2)) {
-            _fwOnly = true
+            enterFwOnly()
             try { log('网络', 'panet 空响应, 已回退 falcon.jsapi.http (curl); 后续请求改走固件通道') } catch (e1) {}
             return norm2
           }
@@ -281,6 +315,8 @@ var request = createRequest(async function (ctx) {
           try { log('网络', 'jsapi.http 回退失败: ' + ((e3 && e3.message) || e3)) } catch (e4) {}
         }
       }
+      /* 已经在固件通道时, 这次原生重试仍不可用: 重新计时, 避免每个请求都再试原生 */
+      if (_fwOnly) enterFwOnly()
     }
     return {
       statusCode: res && res.statusCode,

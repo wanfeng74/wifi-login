@@ -6,6 +6,7 @@
  */
 import { envSsid } from './net-core.js'
 import { systemInfo } from './net.js'
+import { getPanet } from './platform/panet-native.js'
 import { log } from './logger.js'
 
 /* 固件可能注册的 JSAPI 模块名(逐项探测; 固件真报名单以 Object.keys 为准) */
@@ -123,12 +124,16 @@ export function jsapiModules() {
   return { registered: registered, probed: probed }
 }
 
-export function nativeModules() {
+export async function nativeModules() {
   var out = []
   var j = jsapi()
   var g = safe(function () { return globalThis }, null)
-  var m = safe(function () { return (j && j.panet) || (g && g.panet) || null }, null)
-  out.push({ name: 'panet', ok: !!m, methods: m ? keysOf(m, 12) : [] })
+  /* RK 的 panet 通过运行时动态 import 加载, 不一定挂在 $falcon.jsapi / globalThis 上;
+   * 这里先问平台层实际加载结果, 避免检测页把已就绪的原生库误报成「无」。 */
+  var loaded = null
+  try { loaded = await getPanet() } catch (e) {}
+  var m = loaded || safe(function () { return (j && j.panet) || (g && g.panet) || null }, null)
+  out.push({ name: 'panet', ok: !!m, methods: m ? keysOf(m, 16) : [] })
   return out
 }
 
@@ -168,13 +173,14 @@ export async function collectReport(deps) {
   var d = deps || {}
   var mods = jsapiModules()
   var real = await realSystemInfo(d.systemInfo)
+  var native = await nativeModules()
   return {
     ts: Date.now(),
     system: frameworkInfo(),
     real: real,
     registered: mods.registered,
     probed: mods.probed,
-    native: nativeModules(),
+    native: native,
     runtime: runtimeObjects(),
     self: await selfCheck(deps)
   }
