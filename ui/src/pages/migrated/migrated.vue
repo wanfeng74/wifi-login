@@ -13,7 +13,7 @@
       <text class="mig-section" v-if="rows.length">处理明细</text>
       <text class="mig-li" v-for="(r, i) in rows" :key="'r' + i">{{ r }}</text>
 
-      <text class="tip">数据现在都在应用自己的数据目录里，可在「设置 → 空间清理」中一次性清除；
+      <text class="tip">数据现在都在应用自己的数据目录里，可在「设置 > 空间清理」中一次性清除；
         账号与密码保持原样，不需要重新登录。</text>
     </scroller>
 

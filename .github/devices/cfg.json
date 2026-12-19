@@ -2,6 +2,7 @@
   "rk": {
     "name": "RK aarch64",
     "native": true,
+    "lib_dir": "arm64",
     "artifact": "rk",
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/aarch64--glibc--stable-2018.11-1.tar.bz2",
     "toolchain_dir": "aarch64--glibc--stable-2018.11-1",
@@ -15,6 +16,7 @@
   "s6p": {
     "name": "S armv7 glibc",
     "native": true,
+    "lib_dir": "arm",
     "artifact": "s6p",
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/armv7-eabihf--glibc--stable-2018.11-1.tar.bz2",
     "toolchain_dir": "armv7-eabihf--glibc--stable-2018.11-1",
@@ -28,6 +30,7 @@
   "x5": {
     "name": "X5 armv7 glibc",
     "native": true,
+    "lib_dir": "arm",
     "artifact": "x5",
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/arm-unknown-linux-gnueabihf.tar.xz",
     "toolchain_dir": "arm-unknown-linux-gnueabihf",
@@ -43,6 +46,7 @@
   "a6p": {
     "name": "A6 armv7 uClibc",
     "native": true,
+    "lib_dir": "arm",
     "artifact": "a6p",
     "toolchain_url": "https://github.com/penosext/Cloudpan/releases/download/toolchains/armv7-eabihf--uclibc--bleeding-edge-2018.11-1.tar.bz2",
     "toolchain_dir": "armv7-eabihf--uclibc--bleeding-edge-2018.11-1",

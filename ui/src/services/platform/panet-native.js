@@ -3,7 +3,7 @@
  *
  * 为什么不能静态 import:
  *   打包器把 `import { Panet } from 'panet'` 原样保留为外部模块 import,
- *   由运行时在【模块链接期】解析。若包内没有 libs/libjsapi_panet.so
+ *   由运行时在【模块链接期】解析。若包内没有 libs/<arch>/libjsapi_panet.so
  *   (装错包 / 固件不兼容 / 覆盖安装没重新解包 libs), 解析失败会让
  *   承载该 import 的 chunk 整体加载失败 —— 而 net.js / store.js / logger.js
  *   是所有页面共用的 chunk, 结果就是【整个应用黑屏】。

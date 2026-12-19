@@ -855,7 +855,7 @@ export default {
           if (det.error) {
             self.setMsg('请检查 WiFi 连接 (' + det.error + ')', 'warn')
           } else {
-            self.setMsg('请先连接 WiFi（设置 → 网络）', 'warn')
+            self.setMsg('请先连接 WiFi（设置 > 网络）', 'warn')
           }
           return
         }

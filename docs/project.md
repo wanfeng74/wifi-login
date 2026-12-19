@@ -60,7 +60,7 @@ CVI 版构建时用 `platform/` 实现覆盖 `services/net.js` / `store.js` / `l
 
 推送 `main` 或打 `v*` 标签触发 [build.yml](../.github/workflows/build.yml)：
 
-1. 交叉编译 `native/panet`（aarch64）→ `ui/libs/libjsapi_panet.so`
+1. 交叉编译 `native/panet`（aarch64）→ `ui/libs/arm64/libjsapi_panet.so`
 2. `pnpm -C ui package`（`aiot-cli -c -q -p`）产出 RK 包
 3. 覆盖平台文件 + 删 `.so` → 再打包产出 CVI 包
 4. 打标签时创建 Release 并上传两个 AMR

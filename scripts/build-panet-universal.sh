@@ -13,7 +13,7 @@ set -euo pipefail
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-OUTPUT="${1:-ui/libs/libjsapi_panet.so}"
+OUTPUT="${1:-ui/libs/arm64/libjsapi_panet.so}"
 if [[ "$OUTPUT" != /* ]]; then
   OUTPUT="$ROOT_DIR/$OUTPUT"
 fi

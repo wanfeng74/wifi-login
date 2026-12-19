@@ -15,6 +15,7 @@ dl/
 out/
 # 原生库必须由 CI 从源码构建，不提交本地预编译产物
 ui/libs/*.so
+ui/libs/*/*.so
 *.log
 build/
 

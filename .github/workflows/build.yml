@@ -139,6 +139,9 @@ jobs:
           export ABI_GLIBCXX=$(cfg abi_glibcxx)
           echo "工具链: $TOOLCHAIN_URL"
           mkdir -p /tmp/toolchain ui/libs
+          LIB_DIR=$(cfg lib_dir)
+          [ -n "$LIB_DIR" ] && [ "$LIB_DIR" != "null" ] || { echo "cfg.json 缺少 lib_dir"; exit 1; }
+          mkdir -p "ui/libs/$LIB_DIR"
           # 工具链可能是 .tar.bz2 或 .tar.xz, tar -xf 按魔数自动识别
           curl -fsSL "$TOOLCHAIN_URL" -o /tmp/toolchain.tar
           tar -xf /tmp/toolchain.tar -C /tmp/toolchain
@@ -148,10 +151,10 @@ jobs:
             find /tmp/toolchain -maxdepth 3 -name '*-g++*' | head -20
             exit 1
           fi
-          CXX="$CXX" bash scripts/build-panet-universal.sh ui/libs/libjsapi_panet.so
-          file ui/libs/libjsapi_panet.so
+          CXX="$CXX" bash scripts/build-panet-universal.sh "ui/libs/$LIB_DIR/libjsapi_panet.so"
+          file "ui/libs/$LIB_DIR/libjsapi_panet.so"
 
-      # 纯固件 JSAPI 机型：用平台实现覆盖服务并去掉 libs/*.so
+      # 纯固件 JSAPI 机型：用平台实现覆盖服务并去掉 libs 下的自研原生库
       - name: Apply firmware-native platform layer
         if: ${{ !matrix.native }}
         run: |
@@ -159,7 +162,8 @@ jobs:
           cp -f ui/src/services/platform/net-cvi.js    ui/src/services/net.js
           cp -f ui/src/services/platform/store-cvi.js  ui/src/services/store.js
           cp -f ui/src/services/platform/logger-cvi.js ui/src/services/logger.js
-          rm -f ui/libs/*.so
+          find ui/libs -type f -name '*.so' -delete
+          find ui/libs -mindepth 1 -type d -empty -delete
 
       - name: Package AMR
         run: pnpm -C ui package
